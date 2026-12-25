@@ -1,0 +1,7 @@
+{
+  "name": "Daily Meeting Minutes Catch-up",
+  "schedule": "0 20 * * *",
+  "timezone": "Asia/Shanghai",
+  "enabled": false,
+  "prompt": "Call helm_list_missing_minutes to find any transcripts in 会议转录/ that lack _中文纪要.md or _英文纪要.md in 会议纪要/. Follow the helm-meeting-minutes skill to generate the missing files, then call helm_append_changelog to record the generated files."
+}

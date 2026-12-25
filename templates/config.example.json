@@ -1,0 +1,21 @@
+{
+  "workspace": {
+    "root": "/path/to/your/workspace"
+  },
+  "email": {
+    "address": "you@example.com",
+    "password": "YOUR_APP_PASSWORD_OR_AUTH_CODE",
+    "imap_host": "imaphz.qiye.163.com",
+    "imap_port": 993,
+    "smtp_host": "smtphz.qiye.163.com",
+    "smtp_port": 465,
+    "use_ssl": true
+  },
+  "feishu": {
+    "cli": "lark-cli"
+  },
+  "wechat": {
+    "data_dir": "",
+    "cli_entry": ""
+  }
+}
