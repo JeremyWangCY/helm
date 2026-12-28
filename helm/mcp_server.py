@@ -16,12 +16,12 @@ if __package__ in (None, ""):
 
 from helm import __version__
 from helm.cli import run_doctor
-from helm.config import load_config
+from helm.config import list_projects, load_config
 from helm.connectors.email_imap import email_list_inbox, email_send, email_status
 from helm.connectors.feishu import feishu_status
 from helm.people import list_people
 from helm.portal import build_portal
-from helm.schedule import add_event, load_schedule, upcoming_events
+from helm.schedule import add_event, expand_schedule, load_schedule, upcoming_events, upsert_event
 from helm.workspace import append_changelog, init_project, list_missing_minutes
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -202,6 +202,50 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "helm_schedule_upsert",
+        "description": "Insert or update a single-day meeting event or recurring-day pre-meeting briefing override in ~/.helm/schedule.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "date": {"type": "string", "description": "Meeting date (YYYY-MM-DD)."},
+                "time": {"type": "string", "description": "Meeting start time (HH:MM)."},
+                "title": {"type": "string", "description": "Meeting title."},
+                "rule_id": {"type": "string", "description": "Optional recurring rule id to override for this date."},
+                "series": {"type": "string", "description": "Optional series keyword for matching historical minutes/transcripts."},
+                "duration_min": {"type": "integer", "default": 60, "minimum": 5},
+                "color": {"type": "string", "enum": ["blue", "indigo", "teal", "amber"]},
+                "meeting_link": {"type": "string"},
+                "meeting_id": {"type": "string"},
+                "passcode": {"type": "string"},
+                "expected_attendees": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "call_as": {"type": "string"},
+                            "role": {"type": "string"},
+                        },
+                    },
+                },
+                "expected_topics": {"type": "array", "items": {"type": "string"}},
+                "agenda": {"type": "array", "items": {"type": "string"}},
+                "notes": {"type": "string"},
+            },
+            "required": ["date", "time", "title"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "helm_project_list",
+        "description": "List configured projects from ~/.helm/config.json with main/archived flags and portal paths.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -296,6 +340,13 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]
             camp=str(args.get("camp", "")),
             query=str(args.get("query", "")),
         )
+
+    if name == "helm_schedule_upsert":
+        return upsert_event(args)
+
+    if name == "helm_project_list":
+        projs = list_projects(cfg)
+        return {"ok": True, "count": len(projs), "projects": projs}
 
     raise KeyError(f"Unknown tool: {name}")
 

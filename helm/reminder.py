@@ -222,7 +222,9 @@ def check_and_notify(
         title = f"Helm 会议提醒 · {ev['time']}"
         mins = ev["minutes_until"]
         when_text = "即将开始" if mins <= 0 else f"还有 {mins} 分钟开始"
-        body = f"{ev['title']}（{when_text}）"
+        topics = ev.get("agenda") or ev.get("expected_topics") or []
+        topic_hint = f" · {topics[0]}" if topics else ""
+        body = f"{ev['title']}（{when_text}）{topic_hint}"
         res = fn(title, body)
         if res.get("ok"):
             reminded[key] = current.isoformat(timespec="seconds")

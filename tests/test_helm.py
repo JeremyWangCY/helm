@@ -11,12 +11,12 @@ import sys
 import tempfile
 import unittest
 
-from helm.config import load_config, redact_config, save_config
+from helm.config import list_projects, load_config, redact_config, save_config
 from helm.connectors.email_imap import email_send, email_status
 from helm.people import list_people, load_people, save_people
 from helm.portal import build_portal
 from helm.reminder import _build_toast_script, check_and_notify, send_test_notification
-from helm.schedule import add_event, load_schedule, upcoming_events
+from helm.schedule import add_event, expand_schedule, load_schedule, save_schedule_data, upcoming_events, upsert_event
 from helm.skills import discover_skill_targets, install_skills, render_skill_guide
 from helm.workspace import STANDARD_DIRS, append_changelog, init_project, list_missing_minutes
 
@@ -232,7 +232,9 @@ class TestMcpServerStdio(unittest.TestCase):
                 "helm_build_portal",
                 "helm_schedule_list",
                 "helm_schedule_add",
+                "helm_schedule_upsert",
                 "helm_people_list",
+                "helm_project_list",
             }
             self.assertEqual(tool_names, expected)
 
@@ -251,7 +253,7 @@ class TestMcpServerStdio(unittest.TestCase):
 
             # 6: doctor
             doc_payload = json.loads(responses[5]["result"]["content"][0]["text"])
-            self.assertEqual(doc_payload["version"], "1.3.0")
+            self.assertEqual(doc_payload["version"], "1.4.0")
             self.assertTrue(doc_payload["workspace"]["exists"])
 
 
@@ -287,6 +289,64 @@ class TestSchedule(unittest.TestCase):
                     os.environ.pop("HELM_SCHEDULE", None)
                 else:
                     os.environ["HELM_SCHEDULE"] = old_env
+
+    def test_recurring_expansion_and_single_day_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sched_path = Path(tmp) / "schedule.json"
+            rem_path = Path(tmp) / "reminded.json"
+            save_schedule_data(
+                recurring=[
+                    {
+                        "id": "mon-sync",
+                        "title": "Weekly Sync",
+                        "series": "Weekly Sync",
+                        "weekday": 1,
+                        "time": "15:00",
+                        "duration_min": 60,
+                        "color": "indigo",
+                        "expected_attendees": [{"name": "Alex Morgan", "call_as": "Alex", "role": "Lead"}],
+                        "expected_topics": ["Default recurring topic"],
+                    }
+                ],
+                events=[],
+                schedule_path=sched_path,
+            )
+            # Override only 2026-06-08 (Monday), leaving 2026-06-01 untouched
+            upsert_event(
+                {
+                    "date": "2026-06-08",
+                    "rule_id": "mon-sync",
+                    "time": "15:00",
+                    "title": "Weekly Sync",
+                    "agenda": ["Special Q2 gate review"],
+                    "meeting_id": "123 456 789",
+                },
+                schedule_path=sched_path,
+            )
+            expanded = expand_schedule("2026-06-01", "2026-06-14", schedule_path=sched_path)
+            self.assertEqual(len(expanded), 2)
+            first, second = expanded[0], expanded[1]
+            self.assertEqual(first["date"], "2026-06-01")
+            self.assertEqual(first["agenda"], [])
+            self.assertEqual(first["expected_topics"], ["Default recurring topic"])
+            self.assertEqual(second["date"], "2026-06-08")
+            self.assertEqual(second["agenda"], ["Special Q2 gate review"])
+            self.assertEqual(second["meeting_id"], "123 456 789")
+            # Attendee inherited from recurring rule
+            self.assertEqual(second["expected_attendees"][0]["call_as"], "Alex")
+
+            # Reminder includes first agenda topic for recurring+override event
+            sent: list[tuple[str, str]] = []
+            res = check_and_notify(
+                lead_minutes=15,
+                now=dt.datetime(2026, 6, 8, 14, 50),
+                schedule_path=sched_path,
+                reminded_path=rem_path,
+                notifier=lambda t, m: (sent.append((t, m)), {"ok": True, "method": "mock"})[1],
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(sent), 1)
+            self.assertIn("Special Q2 gate review", sent[0][1])
 
 
 class TestPortal(unittest.TestCase):
@@ -326,6 +386,9 @@ class TestPortal(unittest.TestCase):
             self.assertIn("Demo Meeting", html_text)
             self.assertIn('rel="icon" type="image/svg+xml"', html_text)
             self.assertIn('class="brand-logo"', html_text)
+            self.assertIn("projectSwitcherBtn", html_text)
+            self.assertIn("renderCalendarView", html_text)
+            self.assertIn("openBriefModal", html_text)
             self.assertIn("#3D6CE0", html_text)
             self.assertIn("#5B8DEF", html_text)
             self.assertIn('"teamsub_session": "2026-06-01_100000_abcdef123456"', html_text)

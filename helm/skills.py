@@ -113,8 +113,10 @@ Pure Python 3.10+ stdlib runtime. Shared config: `~/.helm/config.json` (`HELM_CO
 - `python -m helm.cli log --type <Type> --files <Paths> --summary <Text> [--note <Note>]` — Prepend reverse-chronological changelog entry.
 - `python -m helm.cli minutes missing [--root <Dir>]` — Scan transcripts missing bilingual minutes.
 - `python -m helm.cli portal [--root <Dir>] [--output <File>] [--title <Title>]` — Build offline single-file HTML workspace portal (light/dark theme, schedule bar, pinned cards, search, copy path).
-- `python -m helm.cli schedule list [--upcoming --lead-minutes 15]` — List scheduled meetings.
+- `python -m helm.cli schedule list [--upcoming --lead-minutes 15] [--expand --days 7]` — List scheduled meetings or expand recurring rules + single-day overrides.
 - `python -m helm.cli schedule add --date YYYY-MM-DD --time HH:MM --title <Title> [--weekday <Label>]` — Add or update a meeting event.
+- `python -m helm.cli schedule upsert --json '<JSON>'` — Upsert a structured single-day event or recurring-day pre-meeting briefing override.
+- `python -m helm.cli projects list` — List configured projects from `~/.helm/config.json`.
 - `python -m helm.cli people list [--camp <Camp>] [--query <Q>]` — List tiered people/contacts from `~/.helm/people.json`.
 - `python -m helm.cli remind check [--lead-minutes 15]` — Send deduplicated Windows toast reminders for upcoming meetings.
 - `python -m helm.cli remind test` — Send a test Windows desktop notification.
@@ -137,6 +139,8 @@ Pure Python 3.10+ stdlib runtime. Shared config: `~/.helm/config.json` (`HELM_CO
 10. `helm_schedule_list` — Read schedule (all or upcoming within `lead_minutes`).
 11. `helm_schedule_add` — Add or update a scheduled meeting.
 12. `helm_people_list` — Query tiered people/contacts from `~/.helm/people.json`.
+13. `helm_schedule_upsert` — Upsert a single-day meeting event or recurring-day briefing override.
+14. `helm_project_list` — List configured projects from `~/.helm/config.json`.
 
 ## Bundled Skills (`skills/helm-*`)
 

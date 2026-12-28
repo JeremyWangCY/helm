@@ -56,6 +56,8 @@ claude mcp add helm -- python /absolute/path/to/helm/helm/mcp_server.py
 | `helm_schedule_list` | 列出 `~/.helm/schedule.json` 中的会议日程（可选仅看即将开始的会议）。 |
 | `helm_schedule_add` | 向 `~/.helm/schedule.json` 新增或更新会议日程。 |
 | `helm_people_list` | 查询 `~/.helm/people.json` 中的分层人员图谱。 |
+| `helm_schedule_upsert` | 写入或更新单次会议或某天周期例会的会前简报覆盖。 |
+| `helm_project_list` | 列出 `~/.helm/config.json` 中的项目清单。 |
 
 ## 诊断与隐私
 

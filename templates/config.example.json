@@ -24,5 +24,15 @@
     "title": "",
     "filename": "工作导航台.html",
     "pinned": []
-  }
+  },
+  "projects": [
+    {
+      "id": "main",
+      "name": "Demo Workspace",
+      "subtitle": "Primary Project",
+      "root": "/path/to/your/workspace",
+      "is_main": true,
+      "archived": false
+    }
+  ]
 }

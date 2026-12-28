@@ -95,6 +95,7 @@ def default_config() -> dict[str, Any]:
             "filename": "工作导航台.html",
             "pinned": [],
         },
+        "projects": [],
     }
 
 
@@ -146,8 +147,11 @@ def load_config(config_path: str | Path | None = None, *, runtime: bool = True) 
                 raise ValueError("Expected a JSON object in Helm config")
             cfg = _deep_merge(cfg, data)
 
-    if any(not isinstance(cfg[key], dict) for key in default_config()):
+    dict_sections = ("workspace", "email", "feishu", "wechat", "portal")
+    if any(not isinstance(cfg[key], dict) for key in dict_sections):
         raise ValueError("Invalid config section")
+    if not isinstance(cfg.get("projects", []), list):
+        raise ValueError("Expected projects to be a list")
     if not isinstance(cfg["workspace"]["projects"], dict):
         raise ValueError("Expected workspace.projects to be an object")
     if not runtime:
@@ -197,6 +201,76 @@ def save_config(cfg: dict[str, Any], config_path: str | Path | None = None) -> P
     finally:
         temp.unlink(missing_ok=True)
     return path
+
+
+def list_projects(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return normalized project entries from config.projects (gracefully falling back to workspace)."""
+    raw_list = cfg.get("projects")
+    portal_filename = str(cfg.get("portal", {}).get("filename") or "工作导航台.html").strip() or "工作导航台.html"
+    active_root = str(cfg.get("workspace", {}).get("root") or "").strip()
+    active_resolved = str(Path(active_root).expanduser().resolve()) if active_root else ""
+
+    projects: list[dict[str, Any]] = []
+    if isinstance(raw_list, list) and raw_list:
+        for idx, item in enumerate(raw_list):
+            if not isinstance(item, dict):
+                continue
+            root = str(item.get("root", "")).strip()
+            name = str(item.get("name", "")).strip() or (Path(root).name if root else f"Project {idx + 1}")
+            proj_id = str(item.get("id", "")).strip() or f"proj-{idx + 1}"
+            resolved = str(Path(root).expanduser().resolve()) if root else ""
+            portal_path = (Path(resolved) / portal_filename).as_uri() if resolved else ""
+            projects.append(
+                {
+                    "id": proj_id,
+                    "name": name,
+                    "subtitle": str(item.get("subtitle", "")).strip(),
+                    "root": root,
+                    "is_main": bool(item.get("is_main", False)),
+                    "archived": bool(item.get("archived", False)),
+                    "is_current": bool(resolved and resolved == active_resolved),
+                    "portal_uri": portal_path,
+                }
+            )
+        return projects
+
+    # Graceful fallback from workspace.projects + workspace.root
+    ws_projects = cfg.get("workspace", {}).get("projects", {})
+    seen_roots: set[str] = set()
+    if isinstance(ws_projects, dict):
+        for name, root in ws_projects.items():
+            r_str = str(root).strip()
+            if not r_str:
+                continue
+            resolved = str(Path(r_str).expanduser().resolve())
+            seen_roots.add(resolved)
+            projects.append(
+                {
+                    "id": name,
+                    "name": name,
+                    "subtitle": "主项目" if resolved == active_resolved else "",
+                    "root": r_str,
+                    "is_main": resolved == active_resolved,
+                    "archived": False,
+                    "is_current": resolved == active_resolved,
+                    "portal_uri": (Path(resolved) / portal_filename).as_uri(),
+                }
+            )
+    if active_resolved and active_resolved not in seen_roots:
+        projects.insert(
+            0,
+            {
+                "id": Path(active_resolved).name or "default",
+                "name": str(cfg.get("portal", {}).get("title") or Path(active_resolved).name or "Workspace"),
+                "subtitle": "主项目",
+                "root": active_root,
+                "is_main": True,
+                "archived": False,
+                "is_current": True,
+                "portal_uri": (Path(active_resolved) / portal_filename).as_uri(),
+            },
+        )
+    return projects
 
 
 def redact_config(cfg: dict[str, Any]) -> dict[str, Any]:

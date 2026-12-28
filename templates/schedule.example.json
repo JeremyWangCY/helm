@@ -1,22 +1,55 @@
 {
+  "recurring": [
+    {
+      "id": "weekly-sync",
+      "title": "Weekly Project Sync",
+      "series": "Weekly Project Sync",
+      "weekday": 1,
+      "time": "10:00",
+      "duration_min": 60,
+      "color": "blue",
+      "meeting_link": "https://teams.microsoft.com/l/meetup-join/example",
+      "meeting_id": "123 456 789 012",
+      "passcode": "AbCd1234",
+      "expected_attendees": [
+        { "name": "Alex Morgan", "call_as": "Alex", "role": "Chief Engineer" },
+        { "name": "Casey Lin", "call_as": "Casey", "role": "Program Manager" }
+      ],
+      "expected_topics": [
+        "Open action items and blocker review",
+        "Upcoming milestone readiness"
+      ]
+    },
+    {
+      "id": "arch-review",
+      "title": "Architecture Review",
+      "series": "Architecture Review",
+      "weekday": 3,
+      "time": "15:00",
+      "duration_min": 60,
+      "color": "indigo",
+      "expected_attendees": [
+        { "name": "Jordan Lee", "call_as": "Jordan", "role": "Systems Lead" }
+      ],
+      "expected_topics": [
+        "Interface baseline alignment"
+      ]
+    }
+  ],
   "events": [
     {
       "date": "2026-06-01",
-      "weekday": "周一",
+      "rule_id": "weekly-sync",
       "time": "10:00",
-      "title": "Weekly Project Sync"
-    },
-    {
-      "date": "2026-06-02",
-      "weekday": "周二",
-      "time": "15:00",
-      "title": "Architecture Review"
-    },
-    {
-      "date": "2026-06-04",
-      "weekday": "周四",
-      "time": "14:30",
-      "title": "Sprint Planning"
+      "duration_min": 60,
+      "title": "Weekly Project Sync",
+      "series": "Weekly Project Sync",
+      "color": "blue",
+      "agenda": [
+        "Confirm Q2 freeze checklist",
+        "Review vendor delivery lead times"
+      ],
+      "notes": "Bring updated tracker before the call."
     }
   ]
 }

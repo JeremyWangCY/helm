@@ -12,9 +12,9 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from helm.config import load_config
+from helm.config import list_projects, load_config
 from helm.people import load_people
-from helm.schedule import load_schedule
+from helm.schedule import expand_schedule, load_schedule_data
 
 DEFAULT_PORTAL_FILENAME = "工作导航台.html"
 ROOT_CATEGORY = "根目录"
@@ -192,7 +192,9 @@ def render_portal_html(
     root: Path,
     items: list[dict[str, Any]],
     pinned: list[dict[str, str]],
-    schedule_events: list[dict[str, str]],
+    schedule_events: list[dict[str, Any]],
+    schedule_data: dict[str, Any] | None = None,
+    projects: list[dict[str, Any]] | None = None,
     people: dict[str, Any] | None = None,
     now: dt.datetime | None = None,
 ) -> str:
@@ -211,6 +213,10 @@ def render_portal_html(
             '<svg class="brand-logo" width="32" height="32" aria-hidden="true" ',
             1,
         )
+    proj_list = projects or []
+    current_proj = next((p for p in proj_list if p.get("is_current")), None) or (
+        proj_list[0] if proj_list else {"id": root.name, "name": title, "subtitle": "", "is_main": True, "archived": False}
+    )
     data_json = json.dumps(
         {
             "title": title,
@@ -219,7 +225,10 @@ def render_portal_html(
             "today": current.strftime("%Y-%m-%d"),
             "nowTime": current.strftime("%H:%M"),
             "root": str(root),
+            "projects": proj_list,
+            "currentProject": current_proj,
             "schedule": schedule_events,
+            "scheduleData": schedule_data or {"recurring": [], "events": schedule_events},
             "people": people or {"exists": False, "title": "人员图谱", "updated_at": "", "total": 0, "camps": []},
             "pinned": pinned,
             "categories": categories,
@@ -277,6 +286,12 @@ def render_portal_html(
     --shadow-xs: 0 1px 2px rgba(20, 27, 45, 0.04);
     --shadow-card: 0 1px 2px rgba(20, 27, 45, 0.04), 0 0 0 1px rgba(20, 27, 45, 0.01);
     --shadow-card-hover: 0 4px 12px rgba(20, 27, 45, 0.06);
+    --shadow-float: 0 16px 48px rgba(20, 27, 45, 0.14), 0 2px 8px rgba(20, 27, 45, 0.06);
+    --backdrop: rgba(20, 27, 45, 0.34);
+    --ev-blue-bg: #EEF3FE; --ev-blue-bd: #3D6CE0; --ev-blue-fg: #1E40AF;
+    --ev-indigo-bg: #EEF2FF; --ev-indigo-bd: #6366F1; --ev-indigo-fg: #3730A3;
+    --ev-teal-bg: #ECFDF5; --ev-teal-bd: #0D9488; --ev-teal-fg: #115E59;
+    --ev-amber-bg: #FFF7ED; --ev-amber-bd: #D97706; --ev-amber-fg: #9A3412;
   }}
   [data-theme="dark"] {{
     color-scheme: dark;
@@ -309,6 +324,12 @@ def render_portal_html(
     --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.32);
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.32);
     --shadow-card-hover: 0 6px 18px rgba(0, 0, 0, 0.42);
+    --shadow-float: 0 22px 60px rgba(0, 0, 0, 0.62);
+    --backdrop: rgba(0, 0, 0, 0.58);
+    --ev-blue-bg: rgba(91, 141, 239, 0.18); --ev-blue-bd: #5B8DEF; --ev-blue-fg: #BFDBFE;
+    --ev-indigo-bg: rgba(129, 140, 248, 0.18); --ev-indigo-bd: #818CF8; --ev-indigo-fg: #C7D2FE;
+    --ev-teal-bg: rgba(45, 212, 191, 0.16); --ev-teal-bd: #2DD4BF; --ev-teal-fg: #99F6E4;
+    --ev-amber-bg: rgba(251, 191, 36, 0.16); --ev-amber-bd: #F59E0B; --ev-amber-fg: #FDE68A;
   }}
 
   * {{ box-sizing: border-box; }}
@@ -332,12 +353,36 @@ def render_portal_html(
     transition: width 0.16s ease, flex-basis 0.16s ease;
   }}
   .sidebar.collapsed {{ width: 0; flex-basis: 0; border-right: 0; }}
-  .side-top {{ padding: 14px 12px 10px; display: flex; flex-direction: column; gap: 10px; }}
+  .side-top {{ padding: 14px 12px 10px; display: flex; flex-direction: column; gap: 10px; position: relative; }}
   .brand-box {{
-    display: flex; align-items: center; gap: 10px; padding: 4px 6px; border-radius: 10px;
+    width: 100%; border: 0; background: transparent; text-align: left; font-family: inherit;
+    display: flex; align-items: center; gap: 10px; padding: 5px 6px; border-radius: 10px;
     cursor: pointer; transition: background 0.12s ease;
   }}
   .brand-box:hover {{ background: var(--bg-hover); }}
+  .brand-chevron {{ width: 14px; height: 14px; color: var(--text-muted); flex-shrink: 0; }}
+  .proj-popover {{
+    position: absolute; top: 58px; left: 10px; right: 10px; z-index: 60;
+    background: var(--bg-surface); border: 1px solid var(--border);
+    border-radius: 12px; box-shadow: var(--shadow-float); padding: 6px;
+    display: none; flex-direction: column; gap: 2px;
+  }}
+  .proj-popover.open {{ display: flex; }}
+  .proj-item {{
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 9px; border-radius: 8px; text-decoration: none; color: var(--text-primary);
+    transition: background 0.12s ease;
+  }}
+  .proj-item:hover {{ background: var(--bg-subtle); }}
+  .proj-item.current {{ background: var(--accent-soft); }}
+  .proj-item-name {{ font-size: 12.5px; font-weight: 600; color: var(--text-primary); }}
+  .proj-item-sub {{ font-size: 11px; color: var(--text-muted); margin-top: 1px; }}
+  .proj-tag {{
+    padding: 1px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 600; flex-shrink: 0;
+    background: var(--bg-subtle); color: var(--text-secondary); border: 1px solid var(--border);
+  }}
+  .proj-tag.main {{ background: var(--accent-soft); color: var(--accent-text); border-color: rgba(61, 108, 224, 0.28); }}
+  .proj-tag.archived {{ background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-border); }}
   .brand-logo {{ width: 32px; height: 32px; flex: 0 0 32px; display: block; border-radius: 9px; }}
   .brand-meta {{ min-width: 0; flex: 1; }}
   .brand-title {{ font-size: 13.5px; font-weight: 700; color: var(--text-primary); line-height: 1.25; }}
@@ -526,7 +571,9 @@ def render_portal_html(
     border: 1px solid rgba(61, 108, 224, 0.24);
     background: var(--accent-soft); color: var(--accent-text);
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    cursor: pointer; transition: border-color 0.12s ease;
   }}
+  .banner-info:hover {{ border-color: var(--accent); }}
   .banner-kicker {{ font-size: 11px; font-weight: 600; opacity: 0.88; }}
   .banner-title {{ font-size: 13.5px; font-weight: 700; color: var(--text-primary); margin-top: 2px; }}
   .banner-right {{ text-align: right; flex-shrink: 0; }}
@@ -537,7 +584,7 @@ def render_portal_html(
   .sched-row {{
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 8px 6px; margin: 0 -6px; border-radius: 7px;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--border); cursor: pointer;
   }}
   .sched-row:last-child {{ border-bottom: 0; }}
   .sched-row:hover {{ background: var(--bg-subtle); }}
@@ -666,6 +713,142 @@ def render_portal_html(
   }}
   .email-btn:hover {{ border-color: var(--accent); color: var(--accent-text); }}
 
+  /* Calendar View (Feishu-inspired Week Timeline + Month Grid) */
+  .cal-toolbar {{
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  }}
+  .cal-nav {{ display: inline-flex; align-items: center; gap: 6px; }}
+  .cal-range {{ font-size: 14px; font-weight: 600; color: var(--text-primary); margin-left: 6px; }}
+  .cal-card {{ padding: 0; overflow: hidden; }}
+  .week-head {{
+    display: grid; grid-template-columns: 56px repeat(7, minmax(0, 1fr));
+    border-bottom: 1px solid var(--border); background: var(--bg-subtle);
+  }}
+  .week-head-cell {{
+    padding: 9px 6px; text-align: center; border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; align-items: center; gap: 3px;
+  }}
+  .week-head-cell:first-child {{ border-left: 0; }}
+  .week-wd {{ font-size: 11px; color: var(--text-muted); font-weight: 500; }}
+  .week-daynum {{
+    width: 26px; height: 26px; border-radius: 999px;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-family: var(--font-mono); font-size: 13px; font-weight: 600; color: var(--text-primary);
+  }}
+  .week-head-cell.today .week-wd {{ color: var(--accent-text); font-weight: 600; }}
+  .week-head-cell.today .week-daynum {{ background: var(--accent); color: #FFFFFF; }}
+  .week-body {{
+    display: grid; grid-template-columns: 56px repeat(7, minmax(0, 1fr));
+    position: relative; background: var(--bg-surface);
+  }}
+  .time-col {{ display: flex; flex-direction: column; }}
+  .time-slot-lbl {{
+    height: 54px; padding: 3px 8px 0 0; text-align: right;
+    font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);
+    border-bottom: 1px dashed var(--border);
+  }}
+  .time-slot-lbl:last-child {{ border-bottom: 0; }}
+  .day-col {{
+    position: relative; border-left: 1px solid var(--border); height: 594px;
+    background-image: repeating-linear-gradient(to bottom, transparent 0, transparent 53px, var(--border) 53px, var(--border) 54px);
+  }}
+  .day-col.today {{ background-color: rgba(61, 108, 224, 0.03); }}
+  .now-line {{
+    position: absolute; left: 0; right: 0; height: 2px; background: #EF4444; z-index: 12; pointer-events: none;
+  }}
+  .now-line::before {{
+    content: ""; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px;
+    border-radius: 50%; background: #EF4444;
+  }}
+  .ev-block {{
+    position: absolute; padding: 4px 7px; border-radius: 7px; overflow: hidden;
+    border: 0; border-left: 3px solid var(--ev-blue-bd); background: var(--ev-blue-bg); color: var(--ev-blue-fg);
+    cursor: pointer; text-align: left; font-family: inherit; z-index: 5;
+    box-shadow: var(--shadow-xs); transition: transform 0.1s ease, box-shadow 0.12s ease;
+  }}
+  .ev-block:hover {{ transform: translateY(-1px); box-shadow: var(--shadow-card-hover); z-index: 15; }}
+  .ev-block.ev-indigo {{ border-left-color: var(--ev-indigo-bd); background: var(--ev-indigo-bg); color: var(--ev-indigo-fg); }}
+  .ev-block.ev-teal {{ border-left-color: var(--ev-teal-bd); background: var(--ev-teal-bg); color: var(--ev-teal-fg); }}
+  .ev-block.ev-amber {{ border-left-color: var(--ev-amber-bd); background: var(--ev-amber-bg); color: var(--ev-amber-fg); }}
+  .ev-block.past {{ opacity: 0.56; }}
+  .ev-block.next-up {{ outline: 1.5px solid var(--accent); outline-offset: 0; }}
+  .ev-time {{ font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; opacity: 0.9; }}
+  .ev-title {{ font-size: 12px; font-weight: 600; line-height: 1.25; margin-top: 1px; }}
+
+  /* Month Grid */
+  .month-head {{
+    display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
+    background: var(--bg-subtle); border-bottom: 1px solid var(--border);
+  }}
+  .month-head div {{
+    padding: 8px 10px; text-align: center; font-size: 11.5px; font-weight: 600; color: var(--text-muted);
+    border-left: 1px solid var(--border);
+  }}
+  .month-head div:first-child {{ border-left: 0; }}
+  .month-grid {{
+    display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
+  }}
+  .month-cell {{
+    min-height: 108px; padding: 6px; border-left: 1px solid var(--border); border-bottom: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  }}
+  .month-cell:nth-child(7n + 1) {{ border-left: 0; }}
+  .month-cell.other-month {{ background: var(--bg-subtle); opacity: 0.55; }}
+  .month-day {{
+    font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; color: var(--text-secondary);
+    width: 22px; height: 22px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center;
+  }}
+  .month-cell.today .month-day {{ background: var(--accent); color: #FFFFFF; }}
+  .month-ev {{
+    display: flex; align-items: center; gap: 4px; width: 100%; border: 0; text-align: left;
+    padding: 2px 5px; border-radius: 5px; font-size: 11px; font-family: inherit; cursor: pointer;
+    border-left: 2.5px solid var(--ev-blue-bd); background: var(--ev-blue-bg); color: var(--ev-blue-fg);
+  }}
+  .month-ev.ev-indigo {{ border-left-color: var(--ev-indigo-bd); background: var(--ev-indigo-bg); color: var(--ev-indigo-fg); }}
+  .month-ev.ev-teal {{ border-left-color: var(--ev-teal-bd); background: var(--ev-teal-bg); color: var(--ev-teal-fg); }}
+  .month-ev.ev-amber {{ border-left-color: var(--ev-amber-bd); background: var(--ev-amber-bg); color: var(--ev-amber-fg); }}
+  .month-ev:hover {{ filter: brightness(0.96); }}
+
+  /* Read-Only Pre-Meeting Briefing Modal */
+  .modal-backdrop {{
+    position: fixed; inset: 0; z-index: 80; background: var(--backdrop);
+    display: none; align-items: center; justify-content: center; padding: 20px;
+  }}
+  .modal-backdrop.open {{ display: flex; }}
+  .modal-card {{
+    width: 100%; max-width: 640px; max-height: 86vh; overflow-y: auto;
+    background: var(--bg-surface); border: 1px solid var(--border);
+    border-radius: 14px; box-shadow: var(--shadow-float); padding: 18px 20px;
+    display: flex; flex-direction: column; gap: 14px;
+  }}
+  .modal-head {{ display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }}
+  .modal-title {{ margin: 0; font-size: 16px; font-weight: 700; color: var(--text-primary); }}
+  .modal-sub {{ font-family: var(--font-mono); font-size: 12px; color: var(--text-muted); margin-top: 3px; }}
+  .modal-sec-title {{ font-size: 12px; font-weight: 700; color: var(--text-secondary); margin-bottom: 7px; }}
+  .join-bar {{
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    padding: 10px 12px; border-radius: 10px; background: var(--bg-subtle); border: 1px solid var(--border);
+  }}
+  .pmo-btn-primary {{
+    background: var(--accent); border-color: var(--accent); color: #FFFFFF;
+  }}
+  .pmo-btn-primary:hover {{ background: var(--accent-hover); border-color: var(--accent-hover); color: #FFFFFF; }}
+  .att-grid {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }}
+  .att-card {{
+    padding: 8px 10px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 2px;
+  }}
+  .att-top {{ display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }}
+  .att-call {{ font-size: 13px; font-weight: 700; color: var(--accent-text); }}
+  .att-name {{ font-size: 11.5px; color: var(--text-secondary); }}
+  .att-role {{ font-size: 11px; color: var(--text-muted); }}
+  .topic-list {{ margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; color: var(--text-primary); font-size: 12.5px; }}
+  .rel-list {{ display: flex; flex-direction: column; gap: 6px; }}
+  .rel-row {{
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border);
+  }}
+
   @media (max-width: 1180px) {{
     .kpi-grid {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
     .dash-grid {{ grid-template-columns: 1fr; }}
@@ -684,13 +867,15 @@ def render_portal_html(
 <div class="shell">
   <aside class="sidebar" id="sidebar">
     <div class="side-top">
-      <div class="brand-box" id="brandHome" title="返回首页">
+      <button class="brand-box" id="projectSwitcherBtn" type="button" title="切换项目">
         {inline_logo}
         <div class="brand-meta">
           <div class="brand-title truncate">{safe_title}</div>
           <div class="brand-sub truncate" id="brandSub"></div>
         </div>
-      </div>
+        <svg class="brand-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
+      </button>
+      <div class="proj-popover" id="projectPopover"></div>
 
       <label class="search-box" title="按 Ctrl+K 快速搜索全库文件与人员">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
@@ -724,6 +909,10 @@ def render_portal_html(
   </div>
 </div>
 
+<div class="modal-backdrop" id="briefModal" role="dialog" aria-modal="true">
+  <div class="modal-card" id="briefModalCard"></div>
+</div>
+
 <script>
 const PORTAL = {data_json};
 
@@ -743,8 +932,112 @@ const ICONS = {{
   sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
 }};
 
-let state = {{ view: "home", q: "", peopleCamp: "all", peopleQuery: "" }};
+let state = {{ view: "home", q: "", peopleCamp: "all", peopleQuery: "", calMode: "week", calAnchor: PORTAL.today }};
 const HAS_PEOPLE = Boolean(PORTAL.people && PORTAL.people.total > 0);
+const WEEKDAYS_ZH = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+function parseIso(iso) {{
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}}
+
+function formatIso(d) {{
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${{y}}-${{m}}-${{day}}`;
+}}
+
+function addDays(d, n) {{
+  const copy = new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+  return copy;
+}}
+
+function mondayOf(iso) {{
+  const d = parseIso(iso);
+  const wd = (d.getDay() + 6) % 7; // 0=Mon..6=Sun
+  return addDays(d, -wd);
+}}
+
+function expandScheduleRange(startIso, endIso) {{
+  const sd = PORTAL.scheduleData || {{ recurring: [], events: PORTAL.schedule || [] }};
+  const recurring = sd.recurring || [];
+  const events = sd.events || [];
+  const byDay = {{}};
+  let cur = parseIso(startIso);
+  const endD = parseIso(endIso);
+  while (cur <= endD) {{
+    const iso = formatIso(cur);
+    const isoWd = ((cur.getDay() + 6) % 7) + 1;
+    const list = recurring.filter(r => Number(r.weekday) === isoWd).map(r => ({{
+      date: iso,
+      weekday: WEEKDAYS_ZH[isoWd - 1],
+      time: r.time,
+      duration_min: r.duration_min || 60,
+      title: r.title,
+      series: r.series || r.title,
+      rule_id: r.id || "",
+      color: r.color || "blue",
+      is_recurring: true,
+      meeting_link: r.meeting_link || "",
+      meeting_id: r.meeting_id || "",
+      passcode: r.passcode || "",
+      expected_attendees: (r.expected_attendees || []).slice(),
+      expected_topics: (r.expected_topics || []).slice(),
+      agenda: [],
+      notes: "",
+    }}));
+    if (list.length) byDay[iso] = list;
+    cur = addDays(cur, 1);
+  }}
+  for (const ev of events) {{
+    if (ev.date < startIso || ev.date > endIso) continue;
+    if (!byDay[ev.date]) byDay[ev.date] = [];
+    const dayList = byDay[ev.date];
+    let idx = ev.rule_id ? dayList.findIndex(x => x.rule_id && x.rule_id === ev.rule_id) : -1;
+    if (idx === -1) idx = dayList.findIndex(x => x.title === ev.title);
+    if (idx >= 0) {{
+      const base = {{ ...dayList[idx], is_override: true }};
+      ["time","duration_min","title","series","color","meeting_link","meeting_id","passcode","notes"].forEach(k => {{
+        if (ev[k]) base[k] = ev[k];
+      }});
+      ["expected_attendees","expected_topics","agenda"].forEach(k => {{
+        if (ev[k] && ev[k].length) base[k] = ev[k];
+      }});
+      dayList[idx] = base;
+    }} else {{
+      const dObj = parseIso(ev.date);
+      const wdIdx = (dObj.getDay() + 6) % 7;
+      dayList.push({{
+        date: ev.date,
+        weekday: ev.weekday || WEEKDAYS_ZH[wdIdx],
+        time: ev.time,
+        duration_min: ev.duration_min || 60,
+        title: ev.title,
+        series: ev.series || ev.title,
+        rule_id: ev.rule_id || "",
+        color: ev.color || "blue",
+        is_recurring: false,
+        meeting_link: ev.meeting_link || "",
+        meeting_id: ev.meeting_id || "",
+        passcode: ev.passcode || "",
+        expected_attendees: ev.expected_attendees || [],
+        expected_topics: ev.expected_topics || [],
+        agenda: ev.agenda || [],
+        notes: ev.notes || "",
+      }});
+    }}
+  }}
+  const all = [];
+  Object.keys(byDay).sort().forEach(k => all.push(...byDay[k]));
+  all.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || a.title.localeCompare(b.title));
+  return all;
+}}
+
+const THIS_WEEK_START = formatIso(mondayOf(PORTAL.today));
+const THIS_WEEK_END = formatIso(addDays(mondayOf(PORTAL.today), 6));
+const THIS_WEEK_EVENTS = expandScheduleRange(THIS_WEEK_START, THIS_WEEK_END);
+let CURRENT_CAL_EVENTS = THIS_WEEK_EVENTS;
 
 function esc(s) {{
   return String(s).replace(/[&<>"']/g, m => ({{ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }}[m]));
@@ -771,8 +1064,34 @@ const minutesCat = findCategory(["纪要", "minute"]);
 const transcriptCat = findCategory(["转录", "transcript"]);
 const teamsubCount = PORTAL.files.filter(f => f.teamsub_session).length;
 
-document.getElementById("brandSub").textContent = `${{PORTAL.workspaceName}} · ${{PORTAL.files.length}} 个文件`;
+const curProj = PORTAL.currentProject || {{}};
+document.getElementById("brandSub").textContent = curProj.subtitle || `${{PORTAL.workspaceName}} · ${{PORTAL.files.length}} 个文件`;
 document.getElementById("footMeta").textContent = `更新于 ${{PORTAL.generatedAt}}`;
+
+function renderProjectPopover() {{
+  const list = PORTAL.projects || [];
+  const pop = document.getElementById("projectPopover");
+  if (!list.length) {{
+    pop.innerHTML = `<div class="proj-item current"><div><div class="proj-item-name">${{esc(PORTAL.title)}}</div><div class="proj-item-sub">${{esc(PORTAL.workspaceName)}}</div></div><span class="proj-tag main">主项目</span></div>`;
+    return;
+  }}
+  pop.innerHTML = list.map(p => {{
+    const tag = p.archived
+      ? `<span class="proj-tag archived">留档</span>`
+      : (p.is_main ? `<span class="proj-tag main">主项目</span>` : `<span class="proj-tag">项目</span>`);
+    const href = p.is_current ? "#" : esc(p.portal_uri || "#");
+    return `
+      <a class="proj-item ${{p.is_current ? "current" : ""}}" href="${{href}}" data-proj-current="${{p.is_current ? "1" : "0"}}">
+        <div class="truncate">
+          <div class="proj-item-name truncate">${{esc(p.name)}}</div>
+          <div class="proj-item-sub truncate">${{esc(p.subtitle || p.root || "")}}</div>
+        </div>
+        ${{tag}}
+      </a>
+    `;
+  }}).join("");
+}}
+renderProjectPopover();
 
 function renderThemeBtn() {{
   const isDark = document.documentElement.getAttribute("data-theme") === "dark";
@@ -782,6 +1101,7 @@ function renderThemeBtn() {{
 function renderSidebar() {{
   const navItems = [
     {{ id: "home", label: "首页", icon: ICONS.home, badge: "" }},
+    {{ id: "__calendar__", label: "日历", icon: ICONS.calendar, badge: String(THIS_WEEK_EVENTS.length) }},
     ...(HAS_PEOPLE ? [{{ id: "__people__", label: "人员图谱", icon: ICONS.users, badge: String(PORTAL.people.total) }}] : []),
     ...PORTAL.categories.map(c => ({{ id: c, label: c, icon: catIcon(c), badge: String(counts[c] || 0) }})),
   ];
@@ -805,7 +1125,7 @@ function renderActions(f) {{
 }}
 
 function pickHighlightEvent() {{
-  const events = PORTAL.schedule || [];
+  const events = THIS_WEEK_EVENTS;
   if (!events.length) return null;
   const todayList = events.filter(ev => ev.date === PORTAL.today);
   if (todayList.length) {{
@@ -819,14 +1139,14 @@ function pickHighlightEvent() {{
 function renderHome() {{
   const minutesCnt = minutesCat ? (counts[minutesCat] || 0) : 0;
   const transcriptCnt = transcriptCat ? (counts[transcriptCat] || 0) : 0;
-  const todaySchedCnt = (PORTAL.schedule || []).filter(e => e.date === PORTAL.today).length;
+  const todaySchedCnt = THIS_WEEK_EVENTS.filter(e => e.date === PORTAL.today).length;
 
   const kpis = [
     {{ label: "总文件数", val: PORTAL.files.length, icon: ICONS.files, tone: "", target: "__all__" }},
     {{ label: "会议纪要", val: minutesCnt, icon: ICONS.minutes, tone: "accent", target: minutesCat || "__all__" }},
     {{ label: "会议转录", val: transcriptCnt, icon: ICONS.mic, tone: "", target: transcriptCat || "__all__" }},
     {{ label: "TeamsSub 联动", val: teamsubCount, icon: ICONS.link, tone: "accent", valTone: "accent", target: transcriptCat || "__all__" }},
-    {{ label: "本周例会", val: (PORTAL.schedule || []).length, icon: ICONS.calendar, tone: todaySchedCnt ? "warn" : "", target: "home" }},
+    {{ label: "本周例会", val: THIS_WEEK_EVENTS.length, icon: ICONS.calendar, tone: todaySchedCnt ? "warn" : "", target: "__calendar__" }},
     HAS_PEOPLE
       ? {{ label: "人员图谱", val: PORTAL.people.total, icon: ICONS.users, tone: "ok", target: "__people__" }}
       : {{ label: "置顶快捷", val: (PORTAL.pinned || []).length, icon: ICONS.pin, tone: "ok", target: "home" }},
@@ -875,8 +1195,9 @@ function renderHome() {{
     : `<div class="empty">工作区暂无文件</div>`;
 
   const hi = pickHighlightEvent();
+  const hiIdx = hi ? THIS_WEEK_EVENTS.indexOf(hi.ev) : -1;
   const bannerHtml = hi
-    ? `<div class="banner-info">
+    ? `<div class="banner-info" data-open-ev="${{hiIdx}}" data-ev-source="week">
         <div class="truncate">
           <div class="banner-kicker">${{hi.isToday ? "今日例会" : "下一场例会"}} · ${{esc(hi.ev.date.slice(5))}} ${{esc(hi.ev.weekday)}}</div>
           <div class="banner-title truncate">${{esc(hi.ev.title)}}</div>
@@ -888,11 +1209,11 @@ function renderHome() {{
       </div>`
     : "";
 
-  const schedListHtml = (PORTAL.schedule || []).length
-    ? `<div class="sched-list">${{PORTAL.schedule.map(ev => {{
+  const schedListHtml = THIS_WEEK_EVENTS.length
+    ? `<div class="sched-list">${{THIS_WEEK_EVENTS.map((ev, idx) => {{
         const isToday = ev.date === PORTAL.today;
         return `
-          <div class="sched-row">
+          <div class="sched-row" data-open-ev="${{idx}}" data-ev-source="week">
             <div class="sched-left">
               <span class="sched-badge ${{isToday ? "today" : ""}}">${{esc(ev.weekday)}}</span>
               <span class="sched-title truncate" title="${{esc(ev.title)}}">${{esc(ev.title)}}</span>
@@ -931,8 +1252,9 @@ function renderHome() {{
         <div class="sec-head">
           <div class="sec-title-wrap">
             <h2 class="sec-title">本周例会 · 近期日程</h2>
-            <span class="sec-count">${{(PORTAL.schedule || []).length}}</span>
+            <span class="sec-count">${{THIS_WEEK_EVENTS.length}}</span>
           </div>
+          <button class="pmo-btn" type="button" data-jump="__calendar__">日历</button>
         </div>
         ${{bannerHtml}}
         ${{schedListHtml}}
@@ -1085,6 +1407,242 @@ function searchPeople(q) {{
   return hits;
 }}
 
+function toMinutes(hhmm) {{
+  const [h, m] = String(hhmm || "09:00").split(":").map(Number);
+  return (h || 0) * 60 + (m || 0);
+}}
+
+function formatEndTime(hhmm, dur) {{
+  const total = toMinutes(hhmm) + (dur || 60);
+  const h = Math.floor(total / 60) % 24;
+  const m = total % 60;
+  return `${{String(h).padStart(2, "0")}}:${{String(m).padStart(2, "0")}}`;
+}}
+
+function renderCalendarView() {{
+  const anchor = parseIso(state.calAnchor);
+  let rangeLabel = "";
+  let bodyHtml = "";
+
+  if (state.calMode === "week") {{
+    const mon = mondayOf(state.calAnchor);
+    const days = Array.from({{ length: 7 }}, (_, i) => addDays(mon, i));
+    const startIso = formatIso(days[0]);
+    const endIso = formatIso(days[6]);
+    CURRENT_CAL_EVENTS = expandScheduleRange(startIso, endIso);
+    rangeLabel = `${{startIso}} ～ ${{endIso}}`;
+
+    const nowMin = toMinutes(PORTAL.nowTime);
+    const nextEvent = CURRENT_CAL_EVENTS.find(ev =>
+      ev.date > PORTAL.today || (ev.date === PORTAL.today && toMinutes(ev.time) >= nowMin)
+    );
+
+    const headCells = `<div class="week-head-cell"><span class="week-wd">时间</span></div>` +
+      days.map((d, i) => {{
+        const iso = formatIso(d);
+        const isToday = iso === PORTAL.today;
+        return `<div class="week-head-cell ${{isToday ? "today" : ""}}"><span class="week-wd">${{WEEKDAYS_ZH[i]}}</span><span class="week-daynum">${{d.getDate()}}</span></div>`;
+      }}).join("");
+
+    const hours = Array.from({{ length: 11 }}, (_, i) => 8 + i); // 08:00 - 18:00 (ends 19:00)
+    const timeCol = `<div class="time-col">${{hours.map(h => `<div class="time-slot-lbl">${{String(h).padStart(2, "0")}}:00</div>`).join("")}}</div>`;
+
+    const dayCols = days.map(d => {{
+      const iso = formatIso(d);
+      const isToday = iso === PORTAL.today;
+      const dayEvs = CURRENT_CAL_EVENTS.map((ev, idx) => ({{ ev, idx }})).filter(x => x.ev.date === iso);
+
+      // Simple overlap columns
+      const blocks = dayEvs.map((item, k) => {{
+        const ev = item.ev;
+        const startM = Math.max(8 * 60, Math.min(18 * 60 + 45, toMinutes(ev.time)));
+        const dur = Math.max(30, ev.duration_min || 60);
+        const topPx = ((startM - 8 * 60) / 60) * 54;
+        const heightPx = Math.max(26, (dur / 60) * 54 - 3);
+        const endM = toMinutes(ev.time) + dur;
+        const isPast = ev.date < PORTAL.today || (ev.date === PORTAL.today && endM < nowMin);
+        const isNext = nextEvent === ev;
+        const colCls = `ev-${{ev.color || "blue"}}`;
+        return `
+          <button type="button" class="ev-block ${{colCls}} ${{isPast ? "past" : ""}} ${{isNext ? "next-up" : ""}}"
+            style="top:${{topPx.toFixed(1)}}px;height:${{heightPx.toFixed(1)}}px;left:4px;right:4px;"
+            data-open-ev="${{item.idx}}" data-ev-source="cal" title="${{esc(ev.time)}} ${{esc(ev.title)}}">
+            <div class="ev-time">${{esc(ev.time)}}–${{formatEndTime(ev.time, dur)}}</div>
+            <div class="ev-title truncate">${{esc(ev.title)}}</div>
+          </button>
+        `;
+      }}).join("");
+
+      let nowLine = "";
+      if (isToday && nowMin >= 8 * 60 && nowMin <= 19 * 60) {{
+        const topNow = ((nowMin - 8 * 60) / 60) * 54;
+        nowLine = `<div class="now-line" style="top:${{topNow.toFixed(1)}}px"></div>`;
+      }}
+      return `<div class="day-col ${{isToday ? "today" : ""}}">${{nowLine}}${{blocks}}</div>`;
+    }}).join("");
+
+    bodyHtml = `<section class="card cal-card"><div class="week-head">${{headCells}}</div><div class="week-body">${{timeCol}}${{dayCols}}</div></section>`;
+  }} else {{
+    const y = anchor.getFullYear();
+    const m = anchor.getMonth();
+    const firstOfMonth = new Date(y, m, 1);
+    const gridStart = mondayOf(formatIso(firstOfMonth));
+    const gridCells = Array.from({{ length: 42 }}, (_, i) => addDays(gridStart, i));
+    const startIso = formatIso(gridCells[0]);
+    const endIso = formatIso(gridCells[41]);
+    CURRENT_CAL_EVENTS = expandScheduleRange(startIso, endIso);
+    rangeLabel = `${{y}} 年 ${{m + 1}} 月`;
+
+    const cellsHtml = gridCells.map(d => {{
+      const iso = formatIso(d);
+      const isToday = iso === PORTAL.today;
+      const otherMonth = d.getMonth() !== m;
+      const dayEvs = CURRENT_CAL_EVENTS.map((ev, idx) => ({{ ev, idx }})).filter(x => x.ev.date === iso);
+      const evHtml = dayEvs.map(item => `
+        <button type="button" class="month-ev ev-${{item.ev.color || "blue"}}" data-open-ev="${{item.idx}}" data-ev-source="cal" title="${{esc(item.ev.time)}} ${{esc(item.ev.title)}}">
+          <span class="mono">${{esc(item.ev.time)}}</span>
+          <span class="truncate">${{esc(item.ev.title)}}</span>
+        </button>
+      `).join("");
+      return `<div class="month-cell ${{isToday ? "today" : ""}} ${{otherMonth ? "other-month" : ""}}"><span class="month-day">${{d.getDate()}}</span>${{evHtml}}</div>`;
+    }}).join("");
+
+    bodyHtml = `
+      <section class="card cal-card">
+        <div class="month-head">${{WEEKDAYS_ZH.map(w => `<div>${{w}}</div>`).join("")}}</div>
+        <div class="month-grid">${{cellsHtml}}</div>
+      </section>
+    `;
+  }}
+
+  const toolbar = `
+    <div class="cal-toolbar">
+      <div class="cal-nav">
+        <button class="pmo-btn" type="button" data-cal-nav="today">今天</button>
+        <button class="pmo-btn" type="button" data-cal-nav="prev" title="上一周期">‹</button>
+        <button class="pmo-btn" type="button" data-cal-nav="next" title="下一周期">›</button>
+        <span class="cal-range mono">${{esc(rangeLabel)}}</span>
+      </div>
+      <div class="seg-group">
+        <button class="seg-btn ${{state.calMode === "week" ? "active" : ""}}" type="button" data-cal-mode="week">周视图</button>
+        <button class="seg-btn ${{state.calMode === "month" ? "active" : ""}}" type="button" data-cal-mode="month">月视图</button>
+      </div>
+    </div>
+  `;
+  return toolbar + bodyHtml;
+}}
+
+function matchRelatedFiles(ev) {{
+  const raw = `${{ev.series || ""}} ${{ev.title || ""}}`.toLowerCase();
+  const stop = new Set(["例会", "会议", "周会", "会", "meeting", "weekly", "sync", "discussion"]);
+  const tokens = raw.split(/[\\s\\-_\\/\\\\()\\[\\]【】·,，、]+/).filter(t => t.length >= 2 && !stop.has(t));
+  // Also strip trailing 例会/会 for Chinese stems (e.g. 线束例会 -> 线束)
+  const stems = new Set(tokens);
+  tokens.forEach(t => {{
+    const s = t.replace(/(例会|周会|会议|会)$/, "");
+    if (s.length >= 2) stems.add(s);
+  }});
+  const keys = Array.from(stems);
+  if (!keys.length) return {{ minutes: [], transcripts: [] }};
+
+  const hit = f => {{
+    const hay = `${{f.name}} ${{f.sub}} ${{f.rel}}`.toLowerCase();
+    return keys.some(k => hay.includes(k));
+  }};
+  const minutes = PORTAL.files.filter(f => f.cat === minutesCat && hit(f)).slice(0, 4);
+  const transcripts = PORTAL.files.filter(f => f.cat === transcriptCat && f.teamsub_session && hit(f)).slice(0, 3);
+  return {{ minutes, transcripts }};
+}}
+
+function openBriefModal(ev) {{
+  if (!ev) return;
+  const endT = formatEndTime(ev.time, ev.duration_min || 60);
+  const joinItems = [];
+  if (ev.meeting_link) {{
+    joinItems.push(`<a class="pmo-btn pmo-btn-primary" href="${{esc(ev.meeting_link)}}" target="_blank" rel="noopener">加入 Teams 会议</a>`);
+  }}
+  if (ev.meeting_id) {{
+    joinItems.push(`<button class="copy-btn" type="button" data-copy-text="${{esc(ev.meeting_id)}}">会议号：${{esc(ev.meeting_id)}}</button>`);
+  }}
+  if (ev.passcode) {{
+    joinItems.push(`<button class="copy-btn" type="button" data-copy-text="${{esc(ev.passcode)}}">密码：${{esc(ev.passcode)}}</button>`);
+  }}
+  const joinHtml = joinItems.length ? `<div class="join-bar">${{joinItems.join("")}}</div>` : "";
+
+  const attendees = ev.expected_attendees || [];
+  const attHtml = attendees.length
+    ? `<div>
+        <div class="modal-sec-title">预计参会人与怎么称呼</div>
+        <div class="att-grid">${{attendees.map(a => `
+          <div class="att-card">
+            <div class="att-top">
+              <span class="att-call">${{esc(a.call_as || a.name)}}</span>
+              ${{a.name && a.name !== a.call_as ? `<span class="att-name">${{esc(a.name)}}</span>` : ""}}
+            </div>
+            ${{a.role ? `<div class="att-role">${{esc(a.role)}}</div>` : ""}}
+          </div>
+        `).join("")}}</div>
+      </div>`
+    : "";
+
+  const agenda = ev.agenda || [];
+  const topics = ev.expected_topics || [];
+  const mergedTopics = agenda.length ? agenda : topics;
+  const topicTitle = agenda.length ? "本次议程要点" : "预计涉及内容";
+  const topicHtml = mergedTopics.length
+    ? `<div>
+        <div class="modal-sec-title">${{topicTitle}}</div>
+        <ul class="topic-list">${{mergedTopics.map(t => `<li>${{esc(t)}}</li>`).join("")}}</ul>
+      </div>`
+    : "";
+
+  const notesHtml = ev.notes
+    ? `<div><div class="modal-sec-title">会前备注</div><div style="font-size:12.5px;color:var(--text-secondary)">${{esc(ev.notes)}}</div></div>`
+    : "";
+
+  const rel = matchRelatedFiles(ev);
+  const relRows = [
+    ...rel.transcripts.map(f => `
+      <div class="rel-row">
+        <a class="file-link truncate" href="${{f.href}}" target="_blank">${{esc(f.name)}}</a>
+        <span class="actions">
+          <a class="copy-btn teamsub-btn" href="teamsub://open?session=${{encodeURIComponent(f.teamsub_session)}}">TeamsSub</a>
+        </span>
+      </div>
+    `),
+    ...rel.minutes.map(f => `
+      <div class="rel-row">
+        <a class="file-link truncate" href="${{f.href}}" target="_blank">${{esc(f.name)}}</a>
+        <span class="ext ext-${{esc(f.ext)}}">${{esc(f.ext)}}</span>
+      </div>
+    `),
+  ];
+  const relHtml = relRows.length
+    ? `<div><div class="modal-sec-title">关联历史纪要与 TeamsSub</div><div class="rel-list">${{relRows.join("")}}</div></div>`
+    : "";
+
+  const card = document.getElementById("briefModalCard");
+  card.innerHTML = `
+    <div class="modal-head">
+      <div class="truncate">
+        <h2 class="modal-title">${{esc(ev.title)}}</h2>
+        <div class="modal-sub">${{esc(ev.date)}} ${{esc(ev.weekday)}} · ${{esc(ev.time)}}–${{endT}}${{ev.series && ev.series !== ev.title ? ` · ${{esc(ev.series)}}` : ""}}</div>
+      </div>
+      <button class="icon-btn" type="button" id="closeBriefBtn" title="关闭 (Esc)">✕</button>
+    </div>
+    ${{joinHtml}}
+    ${{attHtml}}
+    ${{topicHtml}}
+    ${{notesHtml}}
+    ${{relHtml}}
+  `;
+  document.getElementById("briefModal").classList.add("open");
+}}
+
+function closeBriefModal() {{
+  document.getElementById("briefModal").classList.remove("open");
+}}
+
 function renderMain() {{
   const titleEl = document.getElementById("pageTitle");
   const rightEl = document.getElementById("topbarRight");
@@ -1107,6 +1665,13 @@ function renderMain() {{
         </section>`
       : "";
     mainEl.innerHTML = peopleBlock + renderFileTable(rows);
+    return;
+  }}
+
+  if (state.view === "__calendar__") {{
+    titleEl.textContent = "日历";
+    rightEl.innerHTML = `<span class="mtime">本周 ${{THIS_WEEK_EVENTS.length}} 场例会</span><button class="pmo-btn" type="button" data-jump="home">返回首页</button>`;
+    mainEl.innerHTML = renderCalendarView();
     return;
   }}
 
@@ -1138,16 +1703,29 @@ function renderAll() {{
   renderMain();
 }}
 
-document.getElementById("brandHome").addEventListener("click", () => {{
-  state.q = "";
-  document.getElementById("search").value = "";
-  state.view = "home";
-  renderAll();
+const projBtn = document.getElementById("projectSwitcherBtn");
+const projPop = document.getElementById("projectPopover");
+projBtn.addEventListener("click", e => {{
+  e.stopPropagation();
+  projPop.classList.toggle("open");
+}});
+projPop.addEventListener("click", e => {{
+  const item = e.target.closest("a.proj-item");
+  if (!item) return;
+  if (item.dataset.projCurrent === "1") {{
+    e.preventDefault();
+    projPop.classList.remove("open");
+    state.q = "";
+    document.getElementById("search").value = "";
+    state.view = "home";
+    renderAll();
+  }}
 }});
 
 document.getElementById("sideNav").addEventListener("click", e => {{
   const btn = e.target.closest("button[data-view]");
   if (!btn) return;
+  projPop.classList.remove("open");
   state.q = "";
   document.getElementById("search").value = "";
   state.view = btn.dataset.view;
@@ -1155,6 +1733,49 @@ document.getElementById("sideNav").addEventListener("click", e => {{
 }});
 
 document.addEventListener("click", e => {{
+  if (!e.target.closest("#projectSwitcherBtn") && !e.target.closest("#projectPopover")) {{
+    projPop.classList.remove("open");
+  }}
+  if (e.target.id === "briefModal" || e.target.closest("#closeBriefBtn")) {{
+    closeBriefModal();
+    return;
+  }}
+  const openEv = e.target.closest("[data-open-ev]");
+  if (openEv) {{
+    const idx = Number(openEv.dataset.openEv);
+    const src = openEv.dataset.evSource === "cal" ? CURRENT_CAL_EVENTS : THIS_WEEK_EVENTS;
+    openBriefModal(src[idx]);
+    return;
+  }}
+  const calModeBtn = e.target.closest("button[data-cal-mode]");
+  if (calModeBtn) {{
+    state.calMode = calModeBtn.dataset.calMode;
+    renderMain();
+    return;
+  }}
+  const calNavBtn = e.target.closest("button[data-cal-nav]");
+  if (calNavBtn) {{
+    const act = calNavBtn.dataset.calNav;
+    const anchor = parseIso(state.calAnchor);
+    if (act === "today") {{
+      state.calAnchor = PORTAL.today;
+    }} else if (state.calMode === "week") {{
+      state.calAnchor = formatIso(addDays(anchor, act === "next" ? 7 : -7));
+    }} else {{
+      const nextM = new Date(anchor.getFullYear(), anchor.getMonth() + (act === "next" ? 1 : -1), 1);
+      state.calAnchor = formatIso(nextM);
+    }}
+    renderMain();
+    return;
+  }}
+  const copyTextBtn = e.target.closest("button[data-copy-text]");
+  if (copyTextBtn) {{
+    navigator.clipboard?.writeText(copyTextBtn.dataset.copyText);
+    const old = copyTextBtn.textContent;
+    copyTextBtn.textContent = "已复制";
+    setTimeout(() => copyTextBtn.textContent = old, 1200);
+    return;
+  }}
   const jump = e.target.closest("[data-jump]");
   if (jump) {{
     state.q = "";
@@ -1217,11 +1838,15 @@ document.addEventListener("keydown", e => {{
     e.preventDefault();
     searchInput.focus();
     searchInput.select();
-  }} else if (e.key === "Escape" && document.activeElement === searchInput) {{
-    searchInput.value = "";
-    state.q = "";
-    searchInput.blur();
-    renderAll();
+  }} else if (e.key === "Escape") {{
+    closeBriefModal();
+    projPop.classList.remove("open");
+    if (document.activeElement === searchInput) {{
+      searchInput.value = "";
+      state.q = "";
+      searchInput.blur();
+      renderAll();
+    }}
   }}
 }});
 
@@ -1271,7 +1896,12 @@ def build_portal(
     portal_title = (title or str(portal_cfg.get("title") or "")).strip() or f"{root_path.name} 工作导航台"
     items = scan_workspace_files(root_path, exclude_names={filename})
     pinned = _resolve_pinned(items, portal_cfg.get("pinned"))
-    schedule_events = load_schedule(schedule_path)
+    current = now or dt.datetime.now()
+    week_start = current.date() - dt.timedelta(days=current.date().weekday())
+    week_end = week_start + dt.timedelta(days=6)
+    schedule_data = load_schedule_data(schedule_path)
+    schedule_events = expand_schedule(week_start, week_end, schedule_path=schedule_path)
+    projects = list_projects(cfg)
     people = load_people(people_path)
 
     html_doc = render_portal_html(
@@ -1280,8 +1910,10 @@ def build_portal(
         items=items,
         pinned=pinned,
         schedule_events=schedule_events,
+        schedule_data=schedule_data,
+        projects=projects,
         people=people,
-        now=now,
+        now=current,
     )
     out_path = root_path / filename
     out_path.write_text(html_doc, encoding="utf-8")

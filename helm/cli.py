@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import getpass
 import json
 from pathlib import Path
@@ -18,6 +19,7 @@ from helm import __version__
 from helm.config import (
     EMAIL_PRESETS,
     get_config_path,
+    list_projects,
     load_config,
     redact_config,
     save_config,
@@ -28,7 +30,7 @@ from helm.connectors.wechat import wechat_status
 from helm.people import list_people
 from helm.portal import build_portal
 from helm.reminder import check_and_notify, install_windows_task, send_test_notification
-from helm.schedule import add_event, load_schedule, upcoming_events
+from helm.schedule import add_event, expand_schedule, load_schedule, upcoming_events, upsert_event
 from helm.skills import install_skills, render_skill_guide
 from helm.workspace import OUTPUTS, append_changelog, init_project, layout, list_missing_minutes
 
@@ -242,12 +244,20 @@ def build_parser() -> argparse.ArgumentParser:
     sched_sub = p_sched.add_subparsers(dest="schedule_cmd")
     p_slist = sched_sub.add_parser("list", help="List scheduled meetings")
     p_slist.add_argument("--upcoming", action="store_true", help="Only show upcoming meetings within lead window")
+    p_slist.add_argument("--expand", action="store_true", help="Expand recurring rules + overrides for a date range")
+    p_slist.add_argument("--days", type=int, default=7, help="Number of days for --expand (default: 7)")
     p_slist.add_argument("--lead-minutes", type=int, default=15, help="Lead window in minutes for --upcoming")
     p_sadd = sched_sub.add_parser("add", help="Add or update a scheduled meeting")
     p_sadd.add_argument("--date", required=True, help="Meeting date (YYYY-MM-DD)")
     p_sadd.add_argument("--time", required=True, help="Meeting start time (HH:MM)")
     p_sadd.add_argument("--title", required=True, help="Meeting title")
     p_sadd.add_argument("--weekday", default="", help="Optional weekday label (auto-computed if omitted)")
+    p_supsert = sched_sub.add_parser("upsert", help="Upsert a structured event/override from JSON string")
+    p_supsert.add_argument("--json", dest="payload_json", required=True, help="JSON object describing the event")
+
+    p_proj = sub.add_parser("projects", help="List configured projects")
+    proj_sub = p_proj.add_subparsers(dest="projects_cmd")
+    proj_sub.add_parser("list", help="List projects from ~/.helm/config.json")
 
     p_people = sub.add_parser("people", help="Inspect hierarchical people directory (~/.helm/people.json)")
     people_sub = p_people.add_subparsers(dest="people_cmd")
@@ -377,14 +387,35 @@ def _run(argv: list[str] | None = None) -> int:
 
     if args.command == "schedule":
         if args.schedule_cmd == "list":
-            events = upcoming_events(lead_minutes=args.lead_minutes) if args.upcoming else load_schedule()
+            if args.upcoming:
+                events = upcoming_events(lead_minutes=args.lead_minutes)
+            elif args.expand:
+                today = dt.date.today()
+                events = expand_schedule(today, today + dt.timedelta(days=max(0, args.days - 1)))
+            else:
+                events = load_schedule()
             print(json.dumps({"ok": True, "count": len(events), "events": events}, ensure_ascii=False, indent=2))
             return 0
         if args.schedule_cmd == "add":
             res = add_event(args.date, args.time, args.title, weekday=args.weekday)
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0 if res.get("ok") else 1
+        if args.schedule_cmd == "upsert":
+            data = json.loads(args.payload_json)
+            if not isinstance(data, dict):
+                raise ValueError("--json must be a JSON object")
+            res = upsert_event(data)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok") else 1
         parser.parse_args(["schedule", "--help"])
+        return 0
+
+    if args.command == "projects":
+        if args.projects_cmd == "list":
+            projs = list_projects(cfg)
+            print(json.dumps({"ok": True, "count": len(projs), "projects": projs}, ensure_ascii=False, indent=2))
+            return 0
+        parser.parse_args(["projects", "--help"])
         return 0
 
     if args.command == "people":
