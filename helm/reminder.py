@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import json
+import locale
 import os
 from pathlib import Path
 import shutil
@@ -81,6 +82,7 @@ def _build_toast_script(title: str, message: str, app_id: str = DEFAULT_AUMID) -
     aid = _ps_escape(app_id)
     return f"""
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $title = '{t}'
 $msg = '{m}'
 $appId = '{aid}'
@@ -121,15 +123,27 @@ def send_windows_toast(title: str, message: str, app_id: str = DEFAULT_AUMID) ->
     encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
     shell = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.run(
-        [shell, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=20,
-        creationflags=creationflags,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                shell,
+                "-NoProfile",
+                "-NonInteractive",
+                "-InputFormat",
+                "None",
+                "-EncodedCommand",
+                encoded,
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding=locale.getpreferredencoding(False) or "utf-8",
+            errors="replace",
+            timeout=20,
+            creationflags=creationflags,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "method": "timeout", "title": title, "message": message, "stderr": "PowerShell toast timed out"}
     method = "unknown"
     for line in proc.stdout.splitlines():
         if line.startswith("METHOD:"):
@@ -247,9 +261,10 @@ def install_windows_task(
             "/TR",
             tr_cmd,
         ],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
-        encoding="utf-8",
+        encoding=locale.getpreferredencoding(False) or "utf-8",
         errors="replace",
         timeout=15,
         creationflags=creationflags,
