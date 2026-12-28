@@ -6,7 +6,7 @@
 
 把会议转录、纪要和变更日志放在同一个本地项目目录，换个 Agent 也能接着工作。Helm 找出缺失的纪要，Agent 起草内容，保存和发送由你决定。
 
-**v1.2.1** · Python 3.10+ · 运行时仅依赖标准库 · [MIT 许可](LICENSE)
+**v1.3.0** · Python 3.10+ · 运行时仅依赖标准库 · [MIT 许可](LICENSE)
 
 ## 试一试，找出缺失的双语纪要
 
@@ -59,11 +59,12 @@ python -m helm.cli minutes missing
 | [工作空间日志](skills/helm-workspace-log/SKILL.md) | 文件整理方案和按时间倒序排列的变更记录 |
 | [会议复盘](skills/helm-meeting-coach/SKILL.md) | 对照原文的沟通建议和练习计划 |
 
-## 离线导航台、日程、提醒与 TeamsSub 联动（v1.2.1）
+## 离线导航台、人员图谱、日程、提醒与 TeamsSub 联动（v1.3.0）
 
 ```bash
 python -m helm.cli schedule add --date 2026-06-01 --time 15:00 --title "项目周会"
 python -m helm.cli schedule list
+python -m helm.cli people list
 python -m helm.cli portal
 python -m helm.cli remind test
 python -m helm.cli remind install --lead-minutes 15
@@ -71,13 +72,14 @@ python -m helm.cli skill
 python -m helm.cli skill install
 ```
 
-- `helm portal` 扫描工作区全部非隐藏文件，结合 `~/.helm/schedule.json` 与 `~/.helm/config.json` 中的 `portal.pinned` 生成离线单文件 `工作导航台.html`（暖白/暗色双主题、置顶卡片、分类筛选、即时搜索、一键复制路径）。
+- `helm portal` 扫描工作区全部非隐藏文件，结合 `~/.helm/schedule.json` 与 `~/.helm/config.json` 中的 `portal.pinned` 生成离线单文件 `工作导航台.html`（双栏 App 布局、明暗双主题、置顶卡片、`Ctrl+K` 即时搜索、一键复制路径）。
+- **人员图谱（自上而下层级流）**：在 `~/.helm/people.json` 维护多阵营与 `L1 → L2 → L3` 分层联系人（参考[人员图谱示例](templates/people.example.json)），导航台左侧栏自动出现原生「人员图谱」视图并支持 `Ctrl+K` 搜人。
 - **TeamsSub 联动**：当会议转录 `.md` 前 15 行包含 `## 来源：<session>.sqlite3`（或 `## Source: <session>.sqlite3`）时，导航台操作列自动生成 `TeamsSub` 按钮（`teamsub://open?session=<session>`），点击直达 TeamsSub 对应历史会议详情页。
 - `helm remind` 通过 Windows 原生 WinRT Toast（含气球回退）在会前弹窗提醒，经由 `~/.helm/reminded.json` 去重，并可用 `schtasks` 注册静默用户级定时任务 `HelmMeetingReminder`。
 
 ## 连接 Agent
 
-技能提供工作步骤，CLI 和 11 个标准输入输出模式的 MCP 工具共用本地配置。内置邮箱功能可读取邮件头、发送纯文本邮件。飞书和微信的状态检查不提供聊天记录。
+技能提供工作步骤，CLI 和 12 个标准输入输出模式的 MCP 工具共用本地配置。内置邮箱功能可读取邮件头、发送纯文本邮件。飞书和微信的状态检查不提供聊天记录。
 
 **发送前请核对内容。** 技能要求写入前获得授权，每次发送都需单独确认。SMTP 工具默认只预览，但调用方传入 JSON 布尔值 `confirm: true` 即可发送，请保留宿主的审批机制。向导中手动输入的密码会以明文保存在 JSON 文件中，建议运行时通过 `HELM_EMAIL_PASSWORD` 提供。
 

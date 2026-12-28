@@ -102,7 +102,7 @@ def render_skill_guide() -> str:
 
 # Helm — Personal Work Hub & PMO Workflow Kit
 
-Pure Python 3.10+ stdlib runtime. Shared config: `~/.helm/config.json` (`HELM_CONFIG`), schedule: `~/.helm/schedule.json` (`HELM_SCHEDULE`), reminder dedup: `~/.helm/reminded.json` (`HELM_REMINDED`).
+Pure Python 3.10+ stdlib runtime. Shared config: `~/.helm/config.json` (`HELM_CONFIG`), schedule: `~/.helm/schedule.json` (`HELM_SCHEDULE`), people: `~/.helm/people.json` (`HELM_PEOPLE`), reminder dedup: `~/.helm/reminded.json` (`HELM_REMINDED`).
 
 ## CLI Quick Reference
 
@@ -115,6 +115,7 @@ Pure Python 3.10+ stdlib runtime. Shared config: `~/.helm/config.json` (`HELM_CO
 - `python -m helm.cli portal [--root <Dir>] [--output <File>] [--title <Title>]` — Build offline single-file HTML workspace portal (light/dark theme, schedule bar, pinned cards, search, copy path).
 - `python -m helm.cli schedule list [--upcoming --lead-minutes 15]` — List scheduled meetings.
 - `python -m helm.cli schedule add --date YYYY-MM-DD --time HH:MM --title <Title> [--weekday <Label>]` — Add or update a meeting event.
+- `python -m helm.cli people list [--camp <Camp>] [--query <Q>]` — List tiered people/contacts from `~/.helm/people.json`.
 - `python -m helm.cli remind check [--lead-minutes 15]` — Send deduplicated Windows toast reminders for upcoming meetings.
 - `python -m helm.cli remind test` — Send a test Windows desktop notification.
 - `python -m helm.cli remind install [--repo-root <Dir>] [--lead-minutes 15] [--interval 5]` — Register silent user-level `HelmMeetingReminder` Windows task.
@@ -135,6 +136,7 @@ Pure Python 3.10+ stdlib runtime. Shared config: `~/.helm/config.json` (`HELM_CO
 9. `helm_build_portal` — Refresh offline HTML workspace portal.
 10. `helm_schedule_list` — Read schedule (all or upcoming within `lead_minutes`).
 11. `helm_schedule_add` — Add or update a scheduled meeting.
+12. `helm_people_list` — Query tiered people/contacts from `~/.helm/people.json`.
 
 ## Bundled Skills (`skills/helm-*`)
 

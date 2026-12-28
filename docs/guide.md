@@ -55,6 +55,7 @@ Local tests exercise the stdio handshake and tool calls. Host examples are unver
 | `helm_build_portal` | Generate or refresh the offline searchable HTML workspace portal. |
 | `helm_schedule_list` | List scheduled meetings from `~/.helm/schedule.json` (optionally upcoming only). |
 | `helm_schedule_add` | Add or update a meeting entry in `~/.helm/schedule.json`. |
+| `helm_people_list` | List hierarchical project people/contacts from `~/.helm/people.json`. |
 
 ## Diagnostics and privacy
 

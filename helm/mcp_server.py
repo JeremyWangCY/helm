@@ -19,6 +19,7 @@ from helm.cli import run_doctor
 from helm.config import load_config
 from helm.connectors.email_imap import email_list_inbox, email_send, email_status
 from helm.connectors.feishu import feishu_status
+from helm.people import list_people
 from helm.portal import build_portal
 from helm.schedule import add_event, load_schedule, upcoming_events
 from helm.workspace import append_changelog, init_project, list_missing_minutes
@@ -189,6 +190,18 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "helm_people_list",
+        "description": "List hierarchical project people/contacts from ~/.helm/people.json, with optional camp or keyword filtering.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "camp": {"type": "string", "description": "Optional camp name or id filter.", "default": ""},
+                "query": {"type": "string", "description": "Optional keyword filter across name, alias, role, scope, and email.", "default": ""},
+            },
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -276,6 +289,12 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]
             time=str(args["time"]),
             title=str(args["title"]),
             weekday=str(args.get("weekday", "")),
+        )
+
+    if name == "helm_people_list":
+        return list_people(
+            camp=str(args.get("camp", "")),
+            query=str(args.get("query", "")),
         )
 
     raise KeyError(f"Unknown tool: {name}")

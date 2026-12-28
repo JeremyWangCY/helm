@@ -25,6 +25,7 @@ from helm.config import (
 from helm.connectors.email_imap import email_list_inbox, email_status
 from helm.connectors.feishu import feishu_status
 from helm.connectors.wechat import wechat_status
+from helm.people import list_people
 from helm.portal import build_portal
 from helm.reminder import check_and_notify, install_windows_task, send_test_notification
 from helm.schedule import add_event, load_schedule, upcoming_events
@@ -248,6 +249,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_sadd.add_argument("--title", required=True, help="Meeting title")
     p_sadd.add_argument("--weekday", default="", help="Optional weekday label (auto-computed if omitted)")
 
+    p_people = sub.add_parser("people", help="Inspect hierarchical people directory (~/.helm/people.json)")
+    people_sub = p_people.add_subparsers(dest="people_cmd")
+    p_plist = people_sub.add_parser("list", help="List people by camp and tier")
+    p_plist.add_argument("--camp", default="", help="Filter by camp name or id")
+    p_plist.add_argument("--query", default="", help="Filter by name, alias, role, scope, or email")
+
     p_rem = sub.add_parser("remind", help="Windows desktop meeting reminder")
     rem_sub = p_rem.add_subparsers(dest="remind_cmd")
     p_rcheck = rem_sub.add_parser("check", help="Check upcoming meetings and send toast reminders")
@@ -378,6 +385,14 @@ def _run(argv: list[str] | None = None) -> int:
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0 if res.get("ok") else 1
         parser.parse_args(["schedule", "--help"])
+        return 0
+
+    if args.command == "people":
+        if args.people_cmd == "list":
+            res = list_people(camp=args.camp, query=args.query)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        parser.parse_args(["people", "--help"])
         return 0
 
     if args.command == "remind":

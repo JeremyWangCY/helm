@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import quote
 
 from helm.config import load_config
+from helm.people import load_people
 from helm.schedule import load_schedule
 
 DEFAULT_PORTAL_FILENAME = "工作导航台.html"
@@ -192,6 +193,7 @@ def render_portal_html(
     items: list[dict[str, Any]],
     pinned: list[dict[str, str]],
     schedule_events: list[dict[str, str]],
+    people: dict[str, Any] | None = None,
     now: dt.datetime | None = None,
 ) -> str:
     current = now or dt.datetime.now()
@@ -218,6 +220,7 @@ def render_portal_html(
             "nowTime": current.strftime("%H:%M"),
             "root": str(root),
             "schedule": schedule_events,
+            "people": people or {"exists": False, "title": "人员图谱", "updated_at": "", "total": 0, "camps": []},
             "pinned": pinned,
             "categories": categories,
             "files": items,
@@ -588,15 +591,92 @@ def render_portal_html(
   tbody tr:last-child td {{ border-bottom: 0; }}
   tbody tr:hover {{ background: var(--bg-subtle); }}
 
+  /* People Map (Top-Down Tiered Flow) */
+  .people-toolbar {{
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  }}
+  .seg-group {{
+    display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px;
+    padding: 3px; border-radius: 9px; background: var(--bg-subtle); border: 1px solid var(--border);
+  }}
+  .seg-btn {{
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 28px; padding: 0 11px; border-radius: 7px; border: 0; background: transparent;
+    color: var(--text-secondary); font-size: 12.5px; font-weight: 500; font-family: inherit;
+    cursor: pointer; transition: background 0.12s ease, color 0.12s ease;
+  }}
+  .seg-btn:hover:not(.active) {{ color: var(--text-primary); }}
+  .seg-btn.active {{
+    background: var(--bg-surface); color: var(--accent-text); font-weight: 600;
+    box-shadow: var(--shadow-xs);
+  }}
+  .seg-cnt {{ font-family: var(--font-mono); font-size: 11px; opacity: 0.78; }}
+  .people-search {{
+    width: 240px; height: 32px; padding: 0 10px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-primary);
+    font-size: 12.5px; font-family: inherit; outline: none;
+  }}
+  .people-search:focus {{ border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }}
+  .tier-block {{ display: flex; flex-direction: column; gap: 10px; }}
+  .tier-head {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; }}
+  .tier-head-left {{ display: flex; align-items: center; gap: 8px; min-width: 0; }}
+  .tier-badge {{
+    padding: 2px 7px; border-radius: 6px; font-family: var(--font-mono);
+    font-size: 11px; font-weight: 700; flex-shrink: 0;
+  }}
+  .tier-l1 {{ background: var(--accent-soft); color: var(--accent-text); border: 1px solid rgba(61, 108, 224, 0.28); }}
+  .tier-l2 {{ background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn-border); }}
+  .tier-l3 {{ background: var(--bg-subtle); color: var(--text-secondary); border: 1px solid var(--border); }}
+  .tier-title {{ font-size: 13px; font-weight: 600; color: var(--text-primary); }}
+  .tier-connector {{
+    display: flex; flex-direction: column; align-items: center; margin: 10px 0 8px;
+    color: var(--border-strong);
+  }}
+  .tier-connector-line {{ width: 1.5px; height: 14px; background: var(--border-strong); }}
+  .tier-connector svg {{ width: 14px; height: 14px; margin-top: -3px; }}
+  .person-grid {{
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+  }}
+  .person-card {{
+    min-width: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 6px;
+    padding: 11px 13px; border-radius: 10px;
+    background: var(--bg-subtle); border: 1px solid var(--border);
+    transition: border-color 0.12s ease;
+  }}
+  .person-card:hover {{ border-color: var(--border-strong); }}
+  .person-top {{ display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }}
+  .person-name {{ font-size: 13px; font-weight: 600; color: var(--text-primary); line-height: 1.3; }}
+  .person-alias {{
+    padding: 1px 6px; border-radius: 5px; background: var(--bg-surface);
+    border: 1px solid var(--border); color: var(--accent-text);
+    font-size: 11px; font-weight: 600; white-space: nowrap; flex-shrink: 0;
+  }}
+  .person-role {{ font-size: 12px; font-weight: 500; color: var(--text-secondary); }}
+  .person-scope {{
+    font-size: 11.5px; color: var(--text-muted); line-height: 1.4;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }}
+  .person-foot {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 2px; }}
+  .email-btn {{
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--bg-surface); color: var(--text-secondary);
+    font-family: var(--font-mono); font-size: 11px; cursor: pointer;
+    transition: border-color 0.12s ease, color 0.12s ease;
+  }}
+  .email-btn:hover {{ border-color: var(--accent); color: var(--accent-text); }}
+
   @media (max-width: 1180px) {{
     .kpi-grid {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
     .dash-grid {{ grid-template-columns: 1fr; }}
     .pin-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    .person-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
   }}
   @media (max-width: 760px) {{
     .sidebar {{ position: fixed; z-index: 40; height: 100vh; }}
     .kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
     .pin-grid {{ grid-template-columns: 1fr; }}
+    .person-grid {{ grid-template-columns: 1fr; }}
   }}
 </style>
 </head>
@@ -612,9 +692,9 @@ def render_portal_html(
         </div>
       </div>
 
-      <label class="search-box" title="按 Ctrl+K 快速搜索全库文件">
+      <label class="search-box" title="按 Ctrl+K 快速搜索全库文件与人员">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <input id="search" type="search" placeholder="搜索文件..." autocomplete="off" />
+        <input id="search" type="search" placeholder="搜索文件 / 人员..." autocomplete="off" />
         <kbd class="search-kbd">Ctrl K</kbd>
       </label>
     </div>
@@ -657,12 +737,14 @@ const ICONS = {{
   slides: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h20"/><path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3"/><path d="m7 21 5-5 5 5"/></svg>',
   link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
   calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></svg>',
+  users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
   moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
   sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
 }};
 
-let state = {{ view: "home", q: "" }};
+let state = {{ view: "home", q: "", peopleCamp: "all", peopleQuery: "" }};
+const HAS_PEOPLE = Boolean(PORTAL.people && PORTAL.people.total > 0);
 
 function esc(s) {{
   return String(s).replace(/[&<>"']/g, m => ({{ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }}[m]));
@@ -700,6 +782,7 @@ function renderThemeBtn() {{
 function renderSidebar() {{
   const navItems = [
     {{ id: "home", label: "首页", icon: ICONS.home, badge: "" }},
+    ...(HAS_PEOPLE ? [{{ id: "__people__", label: "人员图谱", icon: ICONS.users, badge: String(PORTAL.people.total) }}] : []),
     ...PORTAL.categories.map(c => ({{ id: c, label: c, icon: catIcon(c), badge: String(counts[c] || 0) }})),
   ];
   const allBtn = {{ id: "__all__", label: "全部文件", icon: ICONS.files, badge: String(PORTAL.files.length) }};
@@ -744,7 +827,9 @@ function renderHome() {{
     {{ label: "会议转录", val: transcriptCnt, icon: ICONS.mic, tone: "", target: transcriptCat || "__all__" }},
     {{ label: "TeamsSub 联动", val: teamsubCount, icon: ICONS.link, tone: "accent", valTone: "accent", target: transcriptCat || "__all__" }},
     {{ label: "本周例会", val: (PORTAL.schedule || []).length, icon: ICONS.calendar, tone: todaySchedCnt ? "warn" : "", target: "home" }},
-    {{ label: "置顶快捷", val: (PORTAL.pinned || []).length, icon: ICONS.pin, tone: "ok", target: "home" }},
+    HAS_PEOPLE
+      ? {{ label: "人员图谱", val: PORTAL.people.total, icon: ICONS.users, tone: "ok", target: "__people__" }}
+      : {{ label: "置顶快捷", val: (PORTAL.pinned || []).length, icon: ICONS.pin, tone: "ok", target: "home" }},
   ];
 
   const kpiHtml = `<div class="kpi-grid">${{kpis.map(k => `
@@ -891,6 +976,115 @@ function renderFileTable(rows) {{
   `;
 }}
 
+function renderPersonCard(m, campName = "") {{
+  const emailBtn = m.email && m.email.includes("@")
+    ? `<button class="email-btn" type="button" data-copy-email="${{esc(m.email)}}" title="点击复制邮箱：${{esc(m.email)}}">${{esc(m.email)}}</button>`
+    : (m.email ? `<span class="mtime truncate">${{esc(m.email)}}</span>` : "");
+  return `
+    <div class="person-card">
+      <div>
+        <div class="person-top">
+          <div class="person-name truncate" title="${{esc(m.name)}}">${{esc(m.name)}}</div>
+          ${{m.alias && m.alias !== "-" ? `<span class="person-alias">${{esc(m.alias)}}</span>` : ""}}
+        </div>
+        ${{m.role ? `<div class="person-role truncate" title="${{esc(m.role)}}">${{esc(m.role)}}</div>` : ""}}
+        ${{m.scope ? `<div class="person-scope" title="${{esc(m.scope)}}">${{esc(m.scope)}}</div>` : ""}}
+      </div>
+      <div class="person-foot">
+        ${{emailBtn}}
+        ${{campName ? `<span class="file-cat-pill">${{esc(campName)}}</span>` : ""}}
+      </div>
+    </div>
+  `;
+}}
+
+function tierClass(level) {{
+  const lv = String(level || "").toUpperCase();
+  if (lv.startsWith("L1")) return "tier-l1";
+  if (lv.startsWith("L2")) return "tier-l2";
+  return "tier-l3";
+}}
+
+function renderPeopleView() {{
+  const camps = (PORTAL.people && PORTAL.people.camps) || [];
+  const q = state.peopleQuery.trim().toLowerCase();
+  const segBtns = [
+    `<button class="seg-btn ${{state.peopleCamp === "all" ? "active" : ""}}" type="button" data-camp="all">全部<span class="seg-cnt">${{PORTAL.people.total}}</span></button>`,
+    ...camps.map(c => `<button class="seg-btn ${{state.peopleCamp === c.id ? "active" : ""}}" type="button" data-camp="${{esc(c.id)}}">${{esc(c.name)}}<span class="seg-cnt">${{c.count}}</span></button>`),
+  ].join("");
+
+  const toolbar = `
+    <div class="people-toolbar">
+      <div class="seg-group">${{segBtns}}</div>
+      <input class="people-search" id="peopleSearch" type="search" value="${{esc(state.peopleQuery)}}" placeholder="搜姓名 / 简称 / 模块 / 邮箱..." autocomplete="off" />
+    </div>
+  `;
+
+  const sections = [];
+  for (const camp of camps) {{
+    if (state.peopleCamp !== "all" && state.peopleCamp !== camp.id) continue;
+    const matchedTiers = [];
+    let campMatched = 0;
+    for (const tier of (camp.tiers || [])) {{
+      const members = (tier.members || []).filter(m => {{
+        if (!q) return true;
+        const hay = `${{m.name}} ${{m.alias}} ${{m.role}} ${{m.scope}} ${{m.email}} ${{(m.tags || []).join(" ")}} ${{camp.name}} ${{tier.title}}`.toLowerCase();
+        return hay.includes(q);
+      }});
+      if (members.length) {{
+        campMatched += members.length;
+        matchedTiers.push({{ ...tier, members }});
+      }}
+    }}
+    if (!matchedTiers.length) continue;
+
+    const tiersHtml = matchedTiers.map((tier, idx) => `
+      <div class="tier-block">
+        <div class="tier-head">
+          <div class="tier-head-left">
+            <span class="tier-badge ${{tierClass(tier.level)}}">${{esc(tier.level)}}</span>
+            <span class="tier-title">${{esc(tier.title)}}</span>
+          </div>
+          <span class="sec-count">${{tier.members.length}}</span>
+        </div>
+        <div class="person-grid">
+          ${{tier.members.map(m => renderPersonCard(m)).join("")}}
+        </div>
+      </div>
+      ${{idx < matchedTiers.length - 1 ? `<div class="tier-connector" aria-hidden="true"><div class="tier-connector-line"></div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></div>` : ""}}
+    `).join("");
+
+    sections.push(`
+      <section class="card">
+        <div class="sec-head">
+          <div class="sec-title-wrap">
+            <h2 class="sec-title">${{esc(camp.name)}}</h2>
+            <span class="sec-count">${{campMatched}}</span>
+          </div>
+          <span class="mtime">自上而下层级视图</span>
+        </div>
+        ${{tiersHtml}}
+      </section>
+    `);
+  }}
+
+  return toolbar + (sections.length ? sections.join("") : `<section class="card"><div class="empty">无匹配人员</div></section>`);
+}}
+
+function searchPeople(q) {{
+  if (!HAS_PEOPLE || !q) return [];
+  const hits = [];
+  for (const camp of (PORTAL.people.camps || [])) {{
+    for (const tier of (camp.tiers || [])) {{
+      for (const m of (tier.members || [])) {{
+        const hay = `${{m.name}} ${{m.alias}} ${{m.role}} ${{m.scope}} ${{m.email}} ${{(m.tags || []).join(" ")}} ${{camp.name}}`.toLowerCase();
+        if (hay.includes(q)) hits.push({{ member: m, camp: camp.name }});
+      }}
+    }}
+  }}
+  return hits;
+}}
+
 function renderMain() {{
   const titleEl = document.getElementById("pageTitle");
   const rightEl = document.getElementById("topbarRight");
@@ -900,9 +1094,26 @@ function renderMain() {{
     const rows = PORTAL.files.filter(f =>
       `${{f.name}} ${{f.cat}} ${{f.sub}} ${{f.ext}} ${{f.mtime}}`.toLowerCase().includes(state.q)
     );
-    titleEl.textContent = `搜索结果 · ${{rows.length}} 项`;
+    const pHits = searchPeople(state.q);
+    titleEl.textContent = `搜索结果 · 文件 ${{rows.length}} · 人员 ${{pHits.length}}`;
     rightEl.innerHTML = `<button class="pmo-btn" type="button" id="clearSearchBtn">清空搜索</button>`;
-    mainEl.innerHTML = renderFileTable(rows);
+    const peopleBlock = pHits.length
+      ? `<section class="card">
+          <div class="sec-head">
+            <div class="sec-title-wrap"><h2 class="sec-title">匹配人员</h2><span class="sec-count">${{pHits.length}}</span></div>
+            <button class="pmo-btn" type="button" data-jump="__people__">打开人员图谱</button>
+          </div>
+          <div class="person-grid">${{pHits.slice(0, 12).map(h => renderPersonCard(h.member, h.camp)).join("")}}</div>
+        </section>`
+      : "";
+    mainEl.innerHTML = peopleBlock + renderFileTable(rows);
+    return;
+  }}
+
+  if (state.view === "__people__" && HAS_PEOPLE) {{
+    titleEl.textContent = PORTAL.people.title || "人员图谱";
+    rightEl.innerHTML = `<span class="mtime">共 ${{PORTAL.people.total}} 人${{PORTAL.people.updated_at ? ` · ${{PORTAL.people.updated_at}}` : ""}}</span><button class="pmo-btn" type="button" data-jump="home">返回首页</button>`;
+    mainEl.innerHTML = renderPeopleView();
     return;
   }}
 
@@ -958,6 +1169,20 @@ document.addEventListener("click", e => {{
     renderAll();
     return;
   }}
+  const campBtn = e.target.closest("button[data-camp]");
+  if (campBtn) {{
+    state.peopleCamp = campBtn.dataset.camp;
+    renderMain();
+    return;
+  }}
+  const emailBtn = e.target.closest("button.email-btn[data-copy-email]");
+  if (emailBtn) {{
+    navigator.clipboard?.writeText(emailBtn.dataset.copyEmail);
+    const old = emailBtn.textContent;
+    emailBtn.textContent = "已复制邮箱";
+    setTimeout(() => emailBtn.textContent = old, 1200);
+    return;
+  }}
   const copyBtn = e.target.closest("button.copy-btn[data-path]");
   if (copyBtn) {{
     navigator.clipboard?.writeText(copyBtn.dataset.path);
@@ -972,6 +1197,19 @@ searchInput.addEventListener("input", e => {{
   state.q = e.target.value.trim().toLowerCase();
   renderSidebar();
   renderMain();
+}});
+
+document.addEventListener("input", e => {{
+  if (e.target && e.target.id === "peopleSearch") {{
+    state.peopleQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    renderMain();
+    const nextInput = document.getElementById("peopleSearch");
+    if (nextInput) {{
+      nextInput.focus();
+      try {{ nextInput.setSelectionRange(pos, pos); }} catch {{}}
+    }}
+  }}
 }});
 
 document.addEventListener("keydown", e => {{
@@ -1011,6 +1249,7 @@ def build_portal(
     *,
     config_path: str | Path | None = None,
     schedule_path: str | Path | None = None,
+    people_path: str | Path | None = None,
     output_name: str | None = None,
     title: str | None = None,
     now: dt.datetime | None = None,
@@ -1033,6 +1272,7 @@ def build_portal(
     items = scan_workspace_files(root_path, exclude_names={filename})
     pinned = _resolve_pinned(items, portal_cfg.get("pinned"))
     schedule_events = load_schedule(schedule_path)
+    people = load_people(people_path)
 
     html_doc = render_portal_html(
         title=portal_title,
@@ -1040,6 +1280,7 @@ def build_portal(
         items=items,
         pinned=pinned,
         schedule_events=schedule_events,
+        people=people,
         now=now,
     )
     out_path = root_path / filename
@@ -1053,4 +1294,5 @@ def build_portal(
         "pinned_count": len(pinned),
         "schedule_count": len(schedule_events),
         "teamsub_count": sum(1 for it in items if it.get("teamsub_session")),
+        "people_count": people["total"],
     }

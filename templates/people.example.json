@@ -1,0 +1,74 @@
+{
+  "title": "Project Org & Contacts",
+  "updated_at": "2026-06-01",
+  "camps": [
+    {
+      "id": "client",
+      "name": "Client Team",
+      "tiers": [
+        {
+          "level": "L1",
+          "title": "L1 Executive & Chief Engineers",
+          "members": [
+            {
+              "name": "Alex Morgan",
+              "alias": "Alex (CE)",
+              "role": "Chief Engineer",
+              "scope": "Overall technical sign-off and milestone approval",
+              "email": "alex.morgan@example.com",
+              "tags": ["CE", "Sign-off"]
+            }
+          ]
+        },
+        {
+          "level": "L2",
+          "title": "L2 Module Managers",
+          "members": [
+            {
+              "name": "Jordan Lee",
+              "alias": "Jordan",
+              "role": "Systems Module Manager",
+              "scope": "Architecture baseline and schematic delivery",
+              "email": "jordan.lee@example.com",
+              "tags": ["Systems"]
+            }
+          ]
+        },
+        {
+          "level": "L3",
+          "title": "L3 Lead Engineers & PMO",
+          "members": [
+            {
+              "name": "Taylor Brooks",
+              "alias": "Taylor",
+              "role": "Lead Engineer",
+              "scope": "Integration testing and release tracking",
+              "email": "taylor.brooks@example.com",
+              "tags": ["Integration"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "internal",
+      "name": "Internal Team",
+      "tiers": [
+        {
+          "level": "L1",
+          "title": "L1 Program Management",
+          "members": [
+            {
+              "name": "Casey Lin",
+              "alias": "Casey",
+              "role": "Program Manager",
+              "scope": "Weekly sync, action tracking, and stakeholder alignment",
+              "email": "casey.lin@example.org",
+              "tags": ["PMO"]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

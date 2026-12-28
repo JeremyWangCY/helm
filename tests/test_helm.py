@@ -13,6 +13,7 @@ import unittest
 
 from helm.config import load_config, redact_config, save_config
 from helm.connectors.email_imap import email_send, email_status
+from helm.people import list_people, load_people, save_people
 from helm.portal import build_portal
 from helm.reminder import _build_toast_script, check_and_notify, send_test_notification
 from helm.schedule import add_event, load_schedule, upcoming_events
@@ -231,6 +232,7 @@ class TestMcpServerStdio(unittest.TestCase):
                 "helm_build_portal",
                 "helm_schedule_list",
                 "helm_schedule_add",
+                "helm_people_list",
             }
             self.assertEqual(tool_names, expected)
 
@@ -249,7 +251,7 @@ class TestMcpServerStdio(unittest.TestCase):
 
             # 6: doctor
             doc_payload = json.loads(responses[5]["result"]["content"][0]["text"])
-            self.assertEqual(doc_payload["version"], "1.2.1")
+            self.assertEqual(doc_payload["version"], "1.3.0")
             self.assertTrue(doc_payload["workspace"]["exists"])
 
 
@@ -453,6 +455,82 @@ class TestSkills(unittest.TestCase):
             res3 = install_skills(home=fake_home, overwrite=True)
             self.assertNotEqual(marker.read_text(encoding="utf-8"), "custom-local")
             self.assertEqual(len(res3["targets"][0]["updated"]), 5)
+
+
+class TestPeople(unittest.TestCase):
+    def test_save_load_filter_and_portal_integration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            people_path = Path(tmp) / "people.json"
+            root = Path(tmp) / "ws"
+            cfg_path = Path(tmp) / "config.json"
+            init_project(root, "Demo")
+            save_config({"workspace": {"root": str(root)}}, config_path=cfg_path)
+
+            payload = {
+                "title": "Demo Org Map",
+                "updated_at": "2026-06-01",
+                "camps": [
+                    {
+                        "id": "client",
+                        "name": "Client Team",
+                        "tiers": [
+                            {
+                                "level": "L1",
+                                "title": "L1 Chief Engineers",
+                                "members": [
+                                    {
+                                        "name": "Alex Morgan",
+                                        "alias": "Alex",
+                                        "role": "Chief Engineer",
+                                        "scope": "Architecture sign-off",
+                                        "email": "alex@example.com",
+                                        "tags": ["CE"],
+                                    }
+                                ],
+                            },
+                            {
+                                "level": "L2",
+                                "title": "L2 Module Managers",
+                                "members": [
+                                    {
+                                        "name": "Jordan Lee",
+                                        "alias": "Jordan",
+                                        "role": "Systems Manager",
+                                        "scope": "Baseline delivery",
+                                        "email": "jordan@example.com",
+                                        "tags": ["Systems"],
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            }
+
+            old_env = os.environ.get("HELM_PEOPLE")
+            try:
+                os.environ["HELM_PEOPLE"] = str(people_path)
+                save_people(payload)
+                loaded = load_people()
+                self.assertTrue(loaded["exists"])
+                self.assertEqual(loaded["total"], 2)
+                self.assertEqual(len(loaded["camps"][0]["tiers"]), 2)
+
+                filtered = list_people(camp="client", query="jordan")
+                self.assertEqual(filtered["total"], 1)
+                self.assertEqual(filtered["camps"][0]["tiers"][0]["members"][0]["name"], "Jordan Lee")
+
+                portal_res = build_portal(config_path=cfg_path)
+                self.assertEqual(portal_res["people_count"], 2)
+                html_text = Path(portal_res["output"]).read_text(encoding="utf-8")
+                self.assertIn("Demo Org Map", html_text)
+                self.assertIn("Alex Morgan", html_text)
+                self.assertIn("tier-connector", html_text)
+            finally:
+                if old_env is None:
+                    os.environ.pop("HELM_PEOPLE", None)
+                else:
+                    os.environ["HELM_PEOPLE"] = old_env
 
 
 if __name__ == "__main__":
