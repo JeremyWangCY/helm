@@ -59,7 +59,7 @@
     {
       "module": "Systems & Schematic",
       "status": "正常推进",
-      "detail": "Baseline v1.2 reviewed; remaining 2 fuse ratings to be confirmed tomorrow."
+      "detail": "Baseline v1.2 reviewed (see 变更日志.md); remaining 2 fuse ratings to be confirmed tomorrow."
     },
     {
       "module": "Harness & Tooling",
@@ -90,7 +90,11 @@
     }
   ],
   "outputs": [
-    "Minutes/Weekly_Sync_2026-06-01_中文纪要.docx",
-    "Minutes/Weekly_Sync_2026-06-01_英文纪要.docx"
+    "会议纪要/Weekly_Sync_2026-06-01_中文纪要.docx",
+    "会议纪要/Weekly_Sync_2026-06-01_英文纪要.docx",
+    {
+      "label": "Weekly Sync Transcript (TeamsSub)",
+      "path": "会议转录/Weekly_Sync_2026-06-01.md"
+    }
   ]
 }

@@ -605,8 +605,16 @@ class TestDailyReport(unittest.TestCase):
         payload = json.loads(example_path.read_text(encoding="utf-8"))
 
         with tempfile.TemporaryDirectory() as tmp:
-            out_dir = Path(tmp) / "daily"
-            res = build_daily_report(payload, output_dir=out_dir)
+            ws = Path(tmp) / "ws"
+            init_project(ws, "Demo")
+            (ws / "会议纪要" / "Weekly_Sync_2026-06-01_中文纪要.docx").write_text("cn", encoding="utf-8")
+            (ws / "会议纪要" / "Weekly_Sync_2026-06-01_英文纪要.docx").write_text("en", encoding="utf-8")
+            (ws / "会议转录" / "Weekly_Sync_2026-06-01.md").write_text(
+                "# Weekly Sync\n\n## 来源：2026-06-01_100000_abcdef123456.sqlite3\n",
+                encoding="utf-8",
+            )
+            out_dir = ws / "汇报材料" / "日报"
+            res = build_daily_report(payload, output_dir=out_dir, workspace_root=ws)
             self.assertTrue(res["ok"])
             html_path = Path(res["html"])
             json_path = Path(res["json"])
@@ -618,6 +626,12 @@ class TestDailyReport(unittest.TestCase):
             html_text = html_path.read_text(encoding="utf-8")
             self.assertIn("2026-06-01 工作日报", html_text)
             self.assertIn('class="brand-logo"', html_text)
+            self.assertIn("← 返回工作导航台", html_text)
+            self.assertIn("../../%E5%B7%A5%E4%BD%9C%E5%AF%BC%E8%88%AA%E5%8F%B0.html", html_text)
+            self.assertIn("../../%E4%BC%9A%E8%AE%AE%E7%BA%AA%E8%A6%81/", html_text)
+            self.assertIn("../../%E5%8F%98%E6%9B%B4%E6%97%A5%E5%BF%97.md", html_text)
+            self.assertIn("teamsub://open?session=2026-06-01_100000_abcdef123456", html_text)
+            self.assertIn("复制路径", html_text)
             self.assertIn("#3D6CE0", html_text)
             self.assertIn("#5B8DEF", html_text)
             self.assertIn("Systems &amp; Schematic", html_text)

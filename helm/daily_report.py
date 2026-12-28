@@ -2,7 +2,9 @@
 
 Separates data from view: AI fills a clean JSON payload, and this module
 renders a consistent offline single-file HTML report using Helm's
-C2 Warm Sail & Morning Sun light/dark design system.
+C2 Warm Sail & Morning Sun light/dark design system, with automatic
+clickable relative links to workspace files, TeamsSub deep-links,
+and a back-link to the workspace portal.
 """
 
 from __future__ import annotations
@@ -11,11 +13,19 @@ import base64
 import datetime as dt
 import html
 import json
+import os
 from pathlib import Path
+import re
 from typing import Any
+from urllib.parse import quote
 
 from helm.config import load_config
-from helm.portal import _load_icon_svg
+from helm.portal import DEFAULT_PORTAL_FILENAME, _extract_teamsub_session, _load_icon_svg, scan_workspace_files
+
+INLINE_PATH_RE = re.compile(
+    r"(?P<ref>(?:[\w\u4e00-\u9fff.\-+\[\]()（）]+[/\\])*[\w\u4e00-\u9fff.\-+\[\]()（）]+\.(?:docx|xlsx|pptx|pdf|html|md|csv|txt))",
+    re.IGNORECASE,
+)
 
 
 def _esc(val: Any) -> str:
@@ -32,7 +42,134 @@ def _normalize_date(raw: Any) -> str:
         raise ValueError(f"Invalid report date '{text}', expected YYYY-MM-DD") from exc
 
 
-def render_daily_report_html(payload: dict[str, Any]) -> str:
+def _rel_href(target: Path, out_dir: Path) -> str:
+    rel = os.path.relpath(target, out_dir)
+    parts = Path(rel).parts
+    encoded = [p if p in (".", "..") else quote(p) for p in parts]
+    return "/".join(encoded)
+
+
+class _WorkspaceLinker:
+    """Resolve workspace file references into clickable relative links + TeamsSub sessions."""
+
+    def __init__(self, workspace_root: Path | None, out_dir: Path | None) -> None:
+        self.root = workspace_root.expanduser().resolve() if workspace_root else None
+        self.out_dir = out_dir.expanduser().resolve() if out_dir else None
+        self.by_rel: dict[str, dict[str, Any]] = {}
+        self.by_name: dict[str, dict[str, Any]] = {}
+        if self.root and self.root.is_dir():
+            for item in scan_workspace_files(self.root):
+                self.by_rel[item["rel"].lower()] = item
+                self.by_name.setdefault(item["name"].lower(), item)
+
+    def resolve(self, ref: Any) -> dict[str, str]:
+        if isinstance(ref, dict):
+            raw_path = str(ref.get("path") or ref.get("file") or "").strip()
+            label = str(ref.get("label") or "").strip()
+            explicit_ts = str(ref.get("teamsub_session") or "").strip()
+        else:
+            raw_path = str(ref or "").strip()
+            label = ""
+            explicit_ts = ""
+
+        norm = raw_path.replace("\\", "/").lstrip("./")
+        matched = self.by_rel.get(norm.lower()) or self.by_name.get(Path(norm).name.lower())
+
+        target_path: Path | None = None
+        teamsub = explicit_ts
+        ext = ""
+        if matched:
+            target_path = Path(matched["abs"])
+            teamsub = teamsub or str(matched.get("teamsub_session") or "")
+            ext = str(matched.get("ext") or "")
+            if not label:
+                label = raw_path or matched["name"]
+        elif raw_path:
+            p = Path(raw_path)
+            if p.is_absolute():
+                target_path = p
+            elif self.root:
+                target_path = self.root / norm
+            if target_path and target_path.is_file() and not teamsub and target_path.suffix.lower() == ".md":
+                teamsub = _extract_teamsub_session(target_path)
+            ext = p.suffix.lstrip(".").upper()
+            if not label:
+                label = raw_path
+
+        href = ""
+        abs_str = str(target_path) if target_path else raw_path
+        if target_path and self.out_dir:
+            href = _rel_href(target_path, self.out_dir)
+        elif raw_path:
+            href = "/".join(p if p in (".", "..") else quote(p) for p in Path(norm).parts)
+
+        return {
+            "label": label or raw_path,
+            "href": href,
+            "abs": abs_str,
+            "ext": ext,
+            "teamsub_session": teamsub,
+        }
+
+    def portal_href(self, portal_filename: str = DEFAULT_PORTAL_FILENAME) -> str:
+        if self.root and self.out_dir:
+            return _rel_href(self.root / portal_filename, self.out_dir)
+        return f"../../{quote(portal_filename)}"
+
+    def linkify_text(self, text: Any) -> str:
+        raw = str(text or "").strip()
+        if not raw:
+            return ""
+        parts: list[str] = []
+        last = 0
+        for match in INLINE_PATH_RE.finditer(raw):
+            start, end = match.span("ref")
+            token = match.group("ref")
+            norm = token.replace("\\", "/").lstrip("./")
+            # Linkify if it matches a workspace file or looks like an explicit relative path
+            is_known = norm.lower() in self.by_rel or Path(norm).name.lower() in self.by_name
+            has_sep = "/" in norm
+            if not is_known and not has_sep:
+                continue
+            parts.append(html.escape(raw[last:start]))
+            info = self.resolve(token)
+            parts.append(
+                f'<a class="inline-file" href="{_esc(info["href"])}" target="_blank" '
+                f'title="打开文件：{_esc(info["abs"])}">{_esc(token)}</a>'
+            )
+            last = end
+        parts.append(html.escape(raw[last:]))
+        return "".join(parts)
+
+
+def _render_file_row(info: dict[str, str]) -> str:
+    ext_badge = f'<span class="ext ext-{_esc(info["ext"])}">{_esc(info["ext"])}</span>' if info["ext"] else ""
+    ts_btn = (
+        f'<a class="copy-btn teamsub-btn" href="teamsub://open?session={quote(info["teamsub_session"])}">TeamsSub</a>'
+        if info["teamsub_session"]
+        else ""
+    )
+    copy_btn = (
+        f'<button class="copy-btn" type="button" data-path="{_esc(info["abs"])}">复制路径</button>'
+        if info["abs"]
+        else ""
+    )
+    return (
+        '<div class="file-row">'
+        f'<div class="file-left">{ext_badge}'
+        f'<a class="file-link" href="{_esc(info["href"])}" target="_blank">{_esc(info["label"])}</a></div>'
+        f'<span class="actions">{ts_btn}{copy_btn}</span>'
+        "</div>"
+    )
+
+
+def render_daily_report_html(
+    payload: dict[str, Any],
+    *,
+    workspace_root: str | Path | None = None,
+    output_dir: str | Path | None = None,
+    portal_filename: str = DEFAULT_PORTAL_FILENAME,
+) -> str:
     """Render a structured daily report JSON payload into a single-file offline HTML page."""
     if not isinstance(payload, dict):
         raise ValueError("Daily report payload must be a JSON object")
@@ -46,7 +183,13 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
     progress = [p for p in (payload.get("project_progress") or []) if isinstance(p, dict)]
     tasks = [t for t in (payload.get("tomorrow_tasks") or []) if isinstance(t, dict)]
     meetings = [m for m in (payload.get("tomorrow_meetings") or []) if isinstance(m, dict)]
-    outputs = [str(x).strip() for x in (payload.get("outputs") or []) if str(x).strip()]
+    outputs = [x for x in (payload.get("outputs") or []) if x]
+
+    linker = _WorkspaceLinker(
+        Path(workspace_root) if workspace_root else None,
+        Path(output_dir) if output_dir else None,
+    )
+    portal_href = linker.portal_href(portal_filename)
 
     icon_svg = _load_icon_svg()
     favicon_b64 = base64.b64encode(icon_svg.encode("utf-8")).decode("ascii")
@@ -64,7 +207,7 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
     # 1. Performance & Mistakes
     hl_html = (
         '<ul class="bullet-list">'
-        + "".join(f"<li>{_esc(h)}</li>" for h in highlights)
+        + "".join(f"<li>{linker.linkify_text(h)}</li>" for h in highlights)
         + "</ul>"
         if highlights
         else ""
@@ -76,7 +219,7 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
         src = _esc(m.get("src"))
         ans = _esc(m.get("ans"))
         bad = _esc(m.get("bad"))
-        note = _esc(m.get("note"))
+        note = linker.linkify_text(m.get("note"))
         mk_cards.append(
             '<div class="mistake-item">'
             f'<div class="mistake-top"><span class="pill pill-accent">{dir_label}</span>'
@@ -106,11 +249,16 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
         p_cls = "prio-p0" if prio == "P0" else ("prio-p1" if prio == "P1" else "prio-p2")
         meta_parts = [p for p in (_esc(t.get("owner")), _esc(t.get("due"))) if p]
         meta_html = f'<span class="mono muted">{" · ".join(meta_parts)}</span>' if meta_parts else ""
+        ref_html = ""
+        if t.get("file"):
+            info = linker.resolve(t["file"])
+            ref_html = f'<div class="sub-files">{_render_file_row(info)}</div>'
         task_rows.append(
+            '<div class="row-wrap">'
             '<div class="row-item">'
             f'<div class="row-left"><span class="prio {p_cls}">{_esc(prio)}</span>'
-            f'<span class="row-title">{_esc(t.get("title"))}</span></div>'
-            f"{meta_html}</div>"
+            f'<span class="row-title">{linker.linkify_text(t.get("title"))}</span></div>'
+            f"{meta_html}</div>{ref_html}</div>"
         )
     tasks_section = (
         '<section class="card">'
@@ -133,12 +281,18 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
             if any(k in st_l for k in ("风险", "阻塞", "延期", "risk", "blocked"))
             else ("st-ok" if any(k in st_l for k in ("闭环", "完成", "正常", "done", "ok")) else "st-info")
         )
+        p_files = [linker.resolve(f) for f in (p.get("files") or []) if f]
+        files_html = (
+            '<div class="sub-files">' + "".join(_render_file_row(fi) for fi in p_files) + "</div>"
+            if p_files
+            else ""
+        )
         prog_rows.append(
             '<div class="prog-item">'
             f'<div class="prog-top"><span class="prog-mod">{_esc(p.get("module"))}</span>'
             + (f'<span class="st-badge {st_cls}">{_esc(st)}</span>' if st else "")
             + "</div>"
-            f'<div class="prog-detail">{_esc(p.get("detail"))}</div></div>'
+            f'<div class="prog-detail">{linker.linkify_text(p.get("detail"))}</div>{files_html}</div>'
         )
     prog_section = (
         '<section class="card">'
@@ -155,13 +309,20 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
     meet_rows = []
     for m in meetings:
         call_as = _esc(m.get("call_as"))
-        focus = _esc(m.get("focus"))
+        focus = linker.linkify_text(m.get("focus"))
+        m_files = [linker.resolve(f) for f in (m.get("files") or []) if f]
+        files_html = (
+            '<div class="sub-files">' + "".join(_render_file_row(fi) for fi in m_files) + "</div>"
+            if m_files
+            else ""
+        )
         meet_rows.append(
             '<div class="meet-item">'
             f'<div class="meet-top"><span class="mono meet-time">{_esc(m.get("time"))}</span>'
             f'<span class="meet-title">{_esc(m.get("title"))}</span></div>'
             + (f'<div class="meet-meta">参会称呼：{call_as}</div>' if call_as else "")
             + (f'<div class="meet-focus">{focus}</div>' if focus else "")
+            + files_html
             + "</div>"
         )
     meet_section = (
@@ -183,14 +344,16 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
         st_lbl = "已扫描" if ok else "已跳过"
         st_cls = "st-ok" if ok else "st-warn"
         c_items = [str(x).strip() for x in (c.get("items") or []) if str(x).strip()]
-        c_note = _esc(c.get("note"))
+        c_note = linker.linkify_text(c.get("note"))
         ch_cards.append(
             '<div class="ch-card">'
             f'<div class="ch-top"><span class="ch-name">{_esc(c.get("name"))}</span>'
             f'<span class="st-badge {st_cls}">{st_lbl}</span></div>'
             + (f'<div class="ch-note">{c_note}</div>' if c_note else "")
             + (
-                '<ul class="bullet-list compact">' + "".join(f"<li>{_esc(x)}</li>" for x in c_items) + "</ul>"
+                '<ul class="bullet-list compact">'
+                + "".join(f"<li>{linker.linkify_text(x)}</li>" for x in c_items)
+                + "</ul>"
                 if c_items
                 else ""
             )
@@ -207,15 +370,16 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
         else ""
     )
 
-    # 6. Outputs
+    # 6. Outputs (clickable relative links + TeamsSub + copy path)
+    out_rows = [_render_file_row(linker.resolve(o)) for o in outputs]
     out_section = (
         '<section class="card">'
         '<div class="sec-head"><h2 class="sec-title">今日产出与留档</h2>'
-        f'<span class="sec-count">{len(outputs)}</span></div>'
-        '<ul class="bullet-list">'
-        + "".join(f"<li><code>{_esc(o)}</code></li>" for o in outputs)
-        + "</ul></section>"
-        if outputs
+        f'<span class="sec-count">{len(out_rows)}</span></div>'
+        '<div class="file-list">'
+        + "".join(out_rows)
+        + "</div></section>"
+        if out_rows
         else ""
     )
 
@@ -281,7 +445,6 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
     -webkit-font-smoothing: antialiased;
   }}
   .mono, code {{ font-family: var(--font-mono); font-size: 12px; }}
-  code {{ padding: 1px 5px; border-radius: 5px; background: var(--bg-subtle); color: var(--text-primary); }}
   .muted {{ color: var(--text-muted); }}
   .wrap {{ max-width: 1240px; margin: 0 auto; padding: 18px 22px 36px; display: flex; flex-direction: column; gap: 14px; }}
   .topbar {{
@@ -293,10 +456,12 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
   .brand-logo {{ width: 28px; height: 28px; flex: 0 0 28px; display: block; border-radius: 7px; }}
   h1 {{ margin: 0; font-size: 16px; font-weight: 700; line-height: 1.25; }}
   .headline {{ font-size: 12.5px; color: var(--text-secondary); margin-top: 2px; }}
+  .top-actions {{ display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }}
   .btn {{
+    display: inline-flex; align-items: center; gap: 5px; text-decoration: none;
     height: 30px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--border);
     background: var(--bg-surface); color: var(--text-secondary); font-size: 12px; font-weight: 500;
-    cursor: pointer; font-family: inherit;
+    cursor: pointer; font-family: inherit; white-space: nowrap;
   }}
   .btn:hover {{ border-color: var(--accent); color: var(--accent-text); }}
 
@@ -315,7 +480,7 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
   .bullet-list {{ margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; color: var(--text-primary); }}
   .bullet-list.compact {{ margin-top: 6px; font-size: 12px; gap: 3px; }}
 
-  .mistake-list, .row-list, .prog-list, .meet-list {{ display: flex; flex-direction: column; gap: 8px; }}
+  .mistake-list, .row-list, .prog-list, .meet-list, .file-list {{ display: flex; flex-direction: column; gap: 8px; }}
   .mistake-item, .prog-item, .meet-item {{
     padding: 9px 11px; border-radius: 9px; background: var(--bg-subtle); border: 1px solid var(--border);
   }}
@@ -328,6 +493,7 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
     padding: 1px 6px; border-radius: 5px; background: var(--accent-soft); color: var(--accent-text); font-weight: 600;
   }}
 
+  .row-wrap {{ display: flex; flex-direction: column; gap: 4px; }}
   .row-item {{
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 8px 10px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border);
@@ -351,6 +517,43 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
   .ch-top {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; }}
   .ch-name {{ font-weight: 600; font-size: 12.5px; color: var(--text-primary); }}
 
+  .sub-files {{ margin-top: 6px; display: flex; flex-direction: column; gap: 5px; }}
+  .file-row {{
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 7px 10px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border);
+  }}
+  .file-left {{ display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }}
+  .file-link {{
+    color: var(--text-primary); text-decoration: none; font-weight: 500; font-size: 12.5px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }}
+  .file-link:hover {{ color: var(--accent-text); text-decoration: underline; }}
+  .inline-file {{
+    color: var(--accent-text); text-decoration: none; font-family: var(--font-mono); font-size: 11.5px;
+    padding: 0 4px; border-radius: 4px; background: var(--accent-soft);
+  }}
+  .inline-file:hover {{ text-decoration: underline; }}
+  .ext {{
+    display: inline-block; font-family: var(--font-mono); font-size: 10.5px; font-weight: 700;
+    padding: 1px 6px; border-radius: 5px; background: var(--bg-surface); color: var(--text-muted);
+    border: 1px solid var(--border); flex-shrink: 0;
+  }}
+  .ext-HTML, .ext-DOCX {{ background: var(--accent-soft); color: var(--accent-text); border-color: transparent; }}
+  .ext-XLSX {{ background: var(--ok-bg); color: var(--ok-fg); border-color: transparent; }}
+  .ext-PDF {{ background: var(--err-bg); color: var(--err-fg); border-color: transparent; }}
+  .ext-PPTX {{ background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; }}
+  .actions {{ display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }}
+  .copy-btn {{
+    display: inline-flex; align-items: center; text-decoration: none;
+    border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-secondary);
+    border-radius: 6px; padding: 2px 8px; font-size: 11.5px; font-family: inherit; cursor: pointer;
+  }}
+  .copy-btn:hover {{ border-color: var(--accent); color: var(--accent-text); }}
+  .teamsub-btn {{
+    border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 600;
+  }}
+  .teamsub-btn:hover {{ background: var(--accent); color: #FFFFFF; }}
+
   @media (max-width: 1080px) {{
     .ch-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
   }}
@@ -366,10 +569,13 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
       {inline_logo}
       <div>
         <h1>{_esc(date_str)} 工作日报</h1>
-        {f'<div class="headline">{_esc(headline)}</div>' if headline else ''}
+        {f'<div class="headline">{linker.linkify_text(headline)}</div>' if headline else ''}
       </div>
     </div>
-    <button class="btn" id="themeBtn" type="button">切换外观</button>
+    <div class="top-actions">
+      <a class="btn" href="{_esc(portal_href)}">← 返回工作导航台</a>
+      <button class="btn" id="themeBtn" type="button">切换外观</button>
+    </div>
   </header>
 
   {ch_section}
@@ -398,6 +604,14 @@ def render_daily_report_html(payload: dict[str, Any]) -> str:
     try {{ localStorage.setItem("helm_portal_theme", next); }} catch {{}}
     syncBtn();
   }});
+  document.addEventListener("click", e => {{
+    const copyBtn = e.target.closest("button.copy-btn[data-path]");
+    if (!copyBtn) return;
+    navigator.clipboard?.writeText(copyBtn.dataset.path);
+    const old = copyBtn.textContent;
+    copyBtn.textContent = "已复制";
+    setTimeout(() => copyBtn.textContent = old, 1200);
+  }});
   syncBtn();
 </script>
 </body>
@@ -410,26 +624,35 @@ def build_daily_report(
     output_dir: str | Path | None = None,
     *,
     config_path: str | Path | None = None,
+    workspace_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Write <date>_工作日报.html and <date>_工作日报.json from a structured payload."""
     date_str = _normalize_date(payload.get("date"))
     normalized = dict(payload)
     normalized["date"] = date_str
 
+    cfg = load_config(config_path)
+    ws_root_str = str(workspace_root or cfg.get("workspace", {}).get("root") or "").strip()
+    ws_root = Path(ws_root_str).expanduser().resolve() if ws_root_str else None
+    portal_filename = str(cfg.get("portal", {}).get("filename") or DEFAULT_PORTAL_FILENAME).strip() or DEFAULT_PORTAL_FILENAME
+
     if output_dir:
         out_dir = Path(output_dir).expanduser().resolve()
     else:
-        cfg = load_config(config_path)
-        root = str(cfg.get("workspace", {}).get("root") or "").strip()
-        if not root:
+        if not ws_root:
             raise ValueError("Workspace root is not configured. Pass output_dir or configure workspace.root.")
-        out_dir = Path(root).expanduser().resolve() / "汇报材料" / "日报"
+        out_dir = ws_root / "汇报材料" / "日报"
 
     out_dir.mkdir(parents=True, exist_ok=True)
     html_path = out_dir / f"{date_str}_工作日报.html"
     json_path = out_dir / f"{date_str}_工作日报.json"
 
-    html_doc = render_daily_report_html(normalized)
+    html_doc = render_daily_report_html(
+        normalized,
+        workspace_root=ws_root,
+        output_dir=out_dir,
+        portal_filename=portal_filename,
+    )
     html_path.write_text(html_doc, encoding="utf-8")
     json_path.write_text(json.dumps(normalized, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return {
