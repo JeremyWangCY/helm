@@ -174,7 +174,6 @@ def _resolve_pinned(items: list[dict[str, Any]], pinned_cfg: list[Any] | None) -
 
 def _ordered_categories(items: list[dict[str, Any]], pinned: list[dict[str, str]]) -> list[str]:
     cats = sorted({it["cat"] for it in items if it["cat"] != ROOT_CATEGORY})
-    # Keep pinned categories prioritized if present
     preferred: list[str] = []
     for p in pinned:
         c = p.get("cat", "")
@@ -200,13 +199,23 @@ def render_portal_html(
     safe_title = html.escape(title)
     icon_svg = _load_icon_svg()
     favicon_b64 = base64.b64encode(icon_svg.encode("utf-8")).decode("ascii")
-    inline_logo = icon_svg.replace('width="512" height="512"', 'class="brand-logo" width="28" height="28" aria-hidden="true"')
+    inline_logo = icon_svg.replace(
+        'width="512" height="512"',
+        'class="brand-logo" width="32" height="32" aria-hidden="true"',
+    )
     if 'class="brand-logo"' not in inline_logo:
-        inline_logo = inline_logo.replace("<svg ", '<svg class="brand-logo" width="28" height="28" aria-hidden="true" ', 1)
+        inline_logo = inline_logo.replace(
+            "<svg ",
+            '<svg class="brand-logo" width="32" height="32" aria-hidden="true" ',
+            1,
+        )
     data_json = json.dumps(
         {
+            "title": title,
+            "workspaceName": root.name,
             "generatedAt": current.strftime("%Y-%m-%d %H:%M"),
             "today": current.strftime("%Y-%m-%d"),
+            "nowTime": current.strftime("%H:%M"),
             "root": str(root),
             "schedule": schedule_events,
             "pinned": pinned,
@@ -223,16 +232,25 @@ def render_portal_html(
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,{favicon_b64}" />
 <title>{safe_title}</title>
+<script>
+  try {{
+    const t = localStorage.getItem("helm_portal_theme");
+    if (t === "dark" || t === "light") document.documentElement.dataset.theme = t;
+  }} catch {{}}
+</script>
 <style>
   /* Helm — C2 Warm Sail & Morning Sun Design System */
   :root,
   [data-theme="light"] {{
+    color-scheme: light;
     --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     --font-mono: "JetBrains Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
     --bg-app: #F8F9FC;
+    --bg-sidebar: #F2F5FA;
     --bg-surface: #FFFFFF;
     --bg-subtle: #F2F5FA;
     --bg-hover: #E6ECF5;
+    --bg-active: #E0E8F5;
     --border: #E3E8F2;
     --border-strong: #CBD5E6;
     --text-primary: #141B2D;
@@ -242,20 +260,29 @@ def render_portal_html(
     --accent-hover: #2F58C4;
     --accent-soft: #EEF3FE;
     --accent-text: #2F58C4;
+    --accent-fg: #FFFFFF;
+    --ring: rgba(61, 108, 224, 0.28);
     --ok-bg: #ECFDF5;
     --ok-fg: #15803D;
+    --ok-border: #BBF7D0;
     --warn-bg: #FFF7ED;
     --warn-fg: #C25E24;
+    --warn-border: #FDE0C2;
     --err-bg: #FEF2F2;
     --err-fg: #DC2626;
+    --err-border: #FECACA;
+    --shadow-xs: 0 1px 2px rgba(20, 27, 45, 0.04);
     --shadow-card: 0 1px 2px rgba(20, 27, 45, 0.04), 0 0 0 1px rgba(20, 27, 45, 0.01);
     --shadow-card-hover: 0 4px 12px rgba(20, 27, 45, 0.06);
   }}
   [data-theme="dark"] {{
+    color-scheme: dark;
     --bg-app: #0E121A;
+    --bg-sidebar: #131823;
     --bg-surface: #19202E;
     --bg-subtle: #222B3D;
     --bg-hover: #29344A;
+    --bg-active: #2F3C54;
     --border: #263145;
     --border-strong: #374663;
     --text-primary: #F4F7FC;
@@ -265,279 +292,714 @@ def render_portal_html(
     --accent-hover: #7AA5F8;
     --accent-soft: rgba(91, 141, 239, 0.16);
     --accent-text: #93B8FA;
+    --accent-fg: #FFFFFF;
+    --ring: rgba(91, 141, 239, 0.38);
     --ok-bg: rgba(34, 197, 94, 0.14);
     --ok-fg: #4ADE80;
+    --ok-border: rgba(74, 222, 128, 0.25);
     --warn-bg: rgba(245, 147, 91, 0.16);
     --warn-fg: #FDBA8C;
+    --warn-border: rgba(245, 147, 91, 0.30);
     --err-bg: rgba(239, 68, 68, 0.14);
     --err-fg: #F87171;
+    --err-border: rgba(248, 113, 113, 0.28);
+    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.32);
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.32);
     --shadow-card-hover: 0 6px 18px rgba(0, 0, 0, 0.42);
   }}
+
   * {{ box-sizing: border-box; }}
   html, body {{
-    margin: 0; padding: 0;
+    margin: 0; padding: 0; height: 100%;
     background: var(--bg-app); color: var(--text-primary);
-    font-family: var(--font-sans); font-size: 13.5px; line-height: 1.45;
+    font-family: var(--font-sans); font-size: 13px; line-height: 1.45;
     font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }}
-  .wrap {{ max-width: 1260px; margin: 0 auto; padding: 16px 20px 32px; }}
+  .mono, kbd {{ font-family: var(--font-mono); font-variant-numeric: tabular-nums; }}
+  .truncate {{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+
+  /* App Shell */
+  .shell {{ display: flex; height: 100vh; overflow: hidden; }}
+  .sidebar {{
+    width: 228px; flex: 0 0 228px;
+    background: var(--bg-sidebar); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; overflow: hidden;
+    transition: width 0.16s ease, flex-basis 0.16s ease;
+  }}
+  .sidebar.collapsed {{ width: 0; flex-basis: 0; border-right: 0; }}
+  .side-top {{ padding: 14px 12px 10px; display: flex; flex-direction: column; gap: 10px; }}
+  .brand-box {{
+    display: flex; align-items: center; gap: 10px; padding: 4px 6px; border-radius: 10px;
+    cursor: pointer; transition: background 0.12s ease;
+  }}
+  .brand-box:hover {{ background: var(--bg-hover); }}
+  .brand-logo {{ width: 32px; height: 32px; flex: 0 0 32px; display: block; border-radius: 9px; }}
+  .brand-meta {{ min-width: 0; flex: 1; }}
+  .brand-title {{ font-size: 13.5px; font-weight: 700; color: var(--text-primary); line-height: 1.25; }}
+  .brand-sub {{ font-size: 11px; color: var(--text-muted); margin-top: 1px; }}
+
+  .search-box {{
+    display: flex; align-items: center; gap: 7px;
+    height: 32px; padding: 0 9px; border-radius: 8px;
+    background: var(--bg-surface); border: 1px solid var(--border);
+    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  }}
+  .search-box:focus-within {{
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--ring);
+  }}
+  .search-box svg {{ width: 14px; height: 14px; color: var(--text-muted); flex-shrink: 0; }}
+  .search-box input {{
+    flex: 1; min-width: 0; border: 0; outline: 0; background: transparent;
+    color: var(--text-primary); font-size: 12.5px; font-family: inherit;
+  }}
+  .search-box input::placeholder {{ color: var(--text-muted); }}
+  .search-kbd {{
+    font-size: 10.5px; padding: 1px 5px; border-radius: 5px;
+    background: var(--bg-subtle); color: var(--text-muted);
+    border: 1px solid var(--border); flex-shrink: 0;
+  }}
+
+  .side-nav {{
+    flex: 1; overflow-y: auto; padding: 4px 10px 10px;
+    display: flex; flex-direction: column; gap: 2px;
+  }}
+  .nav-sep {{ height: 1px; background: var(--border); margin: 6px 4px; }}
+  .nav-item {{
+    width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border: 0; border-radius: 8px; background: transparent;
+    color: var(--text-secondary); font-size: 13px; font-weight: 500; font-family: inherit;
+    cursor: pointer; text-align: left; transition: background 0.12s ease, color 0.12s ease;
+  }}
+  .nav-item:hover:not(.active) {{ background: var(--bg-hover); color: var(--text-primary); }}
+  .nav-item.active {{ background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }}
+  .nav-left {{ display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }}
+  .nav-left svg {{ width: 15px; height: 15px; flex-shrink: 0; }}
+  .nav-badge {{
+    font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);
+    padding: 0 5px; border-radius: 5px; background: transparent;
+  }}
+  .nav-item.active .nav-badge {{ color: var(--accent-text); }}
+
+  .side-foot {{
+    border-top: 1px solid var(--border); padding: 8px 10px;
+    display: flex; flex-direction: column; gap: 4px;
+  }}
+  .foot-meta {{
+    padding: 2px 10px 4px; font-family: var(--font-mono);
+    font-size: 11px; color: var(--text-muted);
+  }}
+
+  /* Main Workspace */
+  .main-col {{ flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }}
   .topbar {{
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 10px; padding-bottom: 12px; margin-bottom: 14px;
+    height: 50px; flex: 0 0 50px; padding: 0 18px;
+    background: var(--bg-surface); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }}
+  .topbar-left {{ display: flex; align-items: center; gap: 10px; min-width: 0; }}
+  .icon-btn {{
+    width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent;
+    color: var(--text-muted); display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: background 0.12s ease, color 0.12s ease;
+  }}
+  .icon-btn:hover {{ background: var(--bg-subtle); color: var(--text-primary); }}
+  .icon-btn svg {{ width: 16px; height: 16px; }}
+  .page-title {{ margin: 0; font-size: 14px; font-weight: 600; color: var(--text-primary); }}
+  .topbar-right {{ display: flex; align-items: center; gap: 8px; }}
+  .pmo-btn {{
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 30px; padding: 0 11px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-primary);
+    font-size: 12px; font-weight: 500; font-family: inherit; cursor: pointer;
+    box-shadow: var(--shadow-xs); text-decoration: none; white-space: nowrap;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }}
+  .pmo-btn:hover {{ background: var(--bg-subtle); border-color: var(--border-strong); }}
+
+  .content {{
+    flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden;
+    padding: 18px 22px 32px; display: flex; flex-direction: column; gap: 16px;
+  }}
+
+  /* KPI Strip */
+  .kpi-grid {{
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px;
+  }}
+  .kpi-card {{
+    min-width: 0; display: flex; flex-direction: column; justify-content: space-between;
+    padding: 13px 15px; border-radius: 12px; text-align: left; font-family: inherit;
+    border: 1px solid var(--border); background: var(--bg-surface);
+    box-shadow: var(--shadow-card); cursor: pointer;
+    transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
+  }}
+  .kpi-card:hover {{
+    border-color: var(--border-strong); box-shadow: var(--shadow-card-hover);
+    transform: translateY(-1px);
+  }}
+  .kpi-head {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }}
+  .kpi-label {{ font-size: 12px; font-weight: 500; color: var(--text-secondary); }}
+  .kpi-ico {{
+    width: 24px; height: 24px; border-radius: 7px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--bg-subtle); color: var(--text-secondary);
+  }}
+  .kpi-ico svg {{ width: 13.5px; height: 13.5px; }}
+  .kpi-ico.accent {{ background: var(--accent-soft); color: var(--accent-text); }}
+  .kpi-ico.ok {{ background: var(--ok-bg); color: var(--ok-fg); }}
+  .kpi-ico.warn {{ background: var(--warn-bg); color: var(--warn-fg); }}
+  .kpi-val {{
+    margin-top: 8px; font-family: var(--font-mono); font-size: 24px;
+    font-weight: 600; line-height: 1; letter-spacing: -0.02em; color: var(--text-primary);
+  }}
+  .kpi-val.accent {{ color: var(--accent-text); }}
+
+  /* Dashboard 2-Column Grid */
+  .dash-grid {{
+    display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px;
+    align-items: start;
+  }}
+  .card {{
+    min-width: 0; background: var(--bg-surface); border: 1px solid var(--border);
+    border-radius: 12px; box-shadow: var(--shadow-card); padding: 16px;
+  }}
+  .sec-head {{
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 12px;
+  }}
+  .sec-title-wrap {{ display: flex; align-items: center; gap: 8px; min-width: 0; }}
+  .sec-title {{ margin: 0; font-size: 14px; font-weight: 600; color: var(--text-primary); }}
+  .sec-count {{
+    padding: 1px 6px; border-radius: 6px; background: var(--bg-subtle);
+    color: var(--text-muted); font-family: var(--font-mono); font-size: 11px; font-weight: 500;
+  }}
+
+  /* Quick Tiles (Pinned) */
+  .pin-grid {{
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+  }}
+  .quick-tile {{
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 12px; border-radius: 10px; text-decoration: none;
+    border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-primary);
+    transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+  }}
+  .quick-tile:hover {{
+    border-color: var(--accent); background: var(--bg-subtle); transform: translateY(-1px);
+  }}
+  .quick-main {{ min-width: 0; flex: 1; }}
+  .quick-label {{ font-size: 13px; font-weight: 600; color: var(--text-primary); }}
+  .quick-cat {{ font-size: 11px; color: var(--text-muted); margin-top: 2px; }}
+
+  /* Recent / File Rows */
+  .section-divider {{ height: 1px; background: var(--border); margin: 16px 0; }}
+  .file-list {{ display: flex; flex-direction: column; }}
+  .file-row {{
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 9px 10px; margin: 0 -10px; border-radius: 8px;
+    border-bottom: 1px solid var(--border); transition: background 0.12s ease;
+  }}
+  .file-row:last-child {{ border-bottom: 0; }}
+  .file-row:hover {{ background: var(--bg-subtle); }}
+  .file-main {{ display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }}
+  .file-cat-pill {{
+    padding: 2px 7px; border-radius: 6px; background: var(--bg-subtle);
+    color: var(--text-secondary); font-size: 11.5px; font-weight: 500; flex-shrink: 0;
+  }}
+  .file-name-wrap {{ min-width: 0; flex: 1; }}
+  .file-link {{
+    color: var(--text-primary); text-decoration: none; font-weight: 500; font-size: 13px;
+    display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }}
+  .file-link:hover {{ color: var(--accent-text); text-decoration: underline; }}
+  .file-sub {{ font-size: 11.5px; color: var(--text-muted); margin-top: 1px; }}
+  .file-right {{ display: flex; align-items: center; gap: 10px; flex-shrink: 0; }}
+
+  /* Schedule Banner & List (Legacy Right Card Style) */
+  .banner-info {{
+    padding: 12px 13px; border-radius: 10px; margin-bottom: 10px;
+    border: 1px solid rgba(61, 108, 224, 0.24);
+    background: var(--accent-soft); color: var(--accent-text);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }}
+  .banner-kicker {{ font-size: 11px; font-weight: 600; opacity: 0.88; }}
+  .banner-title {{ font-size: 13.5px; font-weight: 700; color: var(--text-primary); margin-top: 2px; }}
+  .banner-right {{ text-align: right; flex-shrink: 0; }}
+  .banner-time {{ font-family: var(--font-mono); font-size: 13px; font-weight: 700; color: var(--text-primary); }}
+  .banner-tag {{ font-family: var(--font-mono); font-size: 11px; font-weight: 600; margin-top: 2px; }}
+
+  .sched-list {{ display: flex; flex-direction: column; }}
+  .sched-row {{
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 6px; margin: 0 -6px; border-radius: 7px;
     border-bottom: 1px solid var(--border);
   }}
-  .brand {{ display: flex; align-items: center; gap: 10px; }}
-  .brand-logo {{ width: 28px; height: 28px; flex: 0 0 28px; display: block; }}
-  .brand-text {{ display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }}
-  h1 {{ margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }}
-  .meta {{ font-family: var(--font-mono); font-size: 12px; color: var(--text-muted); }}
-  .controls {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
-  .search {{
-    height: 32px; width: 256px; padding: 0 10px;
-    border-radius: 8px; border: 1px solid var(--border);
-    background: var(--bg-surface); color: var(--text-primary); font-size: 13px; outline: none;
+  .sched-row:last-child {{ border-bottom: 0; }}
+  .sched-row:hover {{ background: var(--bg-subtle); }}
+  .sched-left {{ display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }}
+  .sched-badge {{
+    padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 600; flex-shrink: 0;
+    background: var(--bg-subtle); color: var(--text-secondary); border: 1px solid var(--border);
   }}
-  .search:focus {{ border-color: var(--accent); }}
-  .btn {{
-    height: 32px; padding: 0 11px; border-radius: 8px;
-    border: 1px solid var(--border); background: var(--bg-surface);
-    color: var(--text-secondary); font-size: 13px; font-weight: 500; cursor: pointer;
+  .sched-badge.today {{
+    background: var(--accent-soft); color: var(--accent-text); border-color: rgba(61, 108, 224, 0.32);
   }}
-  .btn:hover {{ border-color: var(--border-strong); background: var(--bg-hover); color: var(--text-primary); }}
+  .sched-title {{ font-size: 12.5px; color: var(--text-primary); font-weight: 500; }}
+  .sched-dt {{ font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted); flex-shrink: 0; }}
 
-  .sched-bar {{
-    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-    padding: 9px 12px; margin-bottom: 12px; border-radius: 10px;
-    background: var(--bg-surface); border: 1px solid var(--border);
-    box-shadow: var(--shadow-card);
-  }}
-  .sched-label {{ font-size: 12px; font-weight: 700; color: var(--text-muted); margin-right: 4px; }}
-  .sched-item {{
-    display: inline-flex; align-items: center; gap: 5px;
-    padding: 3px 8px; border-radius: 6px; font-size: 12.5px;
-    background: var(--bg-subtle); color: var(--text-primary); border: 1px solid var(--border);
-  }}
-  .sched-item.today {{
-    background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); font-weight: 600;
-  }}
-  .sched-time {{ font-family: var(--font-mono); font-size: 11.5px; }}
-
-  .pinned {{
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
-    gap: 8px; margin-bottom: 14px;
-  }}
-  .pin-card {{
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 10px 12px; border-radius: 10px; text-decoration: none; color: var(--text-primary);
-    background: var(--bg-surface); border: 1px solid var(--border);
-    box-shadow: var(--shadow-card); transition: border-color .15s, box-shadow .15s;
-  }}
-  .pin-card:hover {{ border-color: var(--accent); box-shadow: var(--shadow-card-hover); }}
-  .pin-label {{ font-weight: 600; font-size: 13px; }}
-  .pin-cat {{ font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }}
-
-  .tabs {{
-    display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px;
-  }}
-  .tab {{
-    border: 1px solid var(--border); background: var(--bg-surface);
-    color: var(--text-secondary); border-radius: 8px; padding: 5px 11px;
-    font-size: 13px; font-weight: 500; cursor: pointer;
-  }}
-  .tab:hover:not(.active) {{ background: var(--bg-hover); color: var(--text-primary); }}
-  .tab.active {{
-    background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); font-weight: 600;
-  }}
-  .tab span {{ font-family: var(--font-mono); font-size: 11.5px; margin-left: 4px; opacity: .82; }}
-
-  .table-box {{
-    background: var(--bg-surface); border: 1px solid var(--border);
-    border-radius: 12px; overflow: hidden; box-shadow: var(--shadow-card);
-  }}
-  table {{ width: 100%; border-collapse: collapse; }}
-  thead th {{
-    text-align: left; font-size: 12px; font-weight: 600; color: var(--text-muted);
-    background: var(--bg-subtle); padding: 9px 12px; border-bottom: 1px solid var(--border);
-  }}
-  tbody td {{
-    padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: middle;
-  }}
-  tbody tr:last-child td {{ border-bottom: 0; }}
-  tbody tr:hover {{ background: var(--bg-subtle); }}
-  a.file-link {{
-    color: var(--text-primary); text-decoration: none; font-weight: 500;
-  }}
-  a.file-link:hover {{ color: var(--accent-text); text-decoration: underline; }}
-  .subpath {{ font-size: 12px; color: var(--text-muted); display: block; margin-top: 1px; }}
+  /* Badges & Action Buttons */
   .ext {{
-    display: inline-block; font-family: var(--font-mono); font-size: 11px; font-weight: 700;
-    padding: 1px 6px; border-radius: 5px; background: var(--bg-subtle); color: var(--text-muted);
+    display: inline-block; font-family: var(--font-mono); font-size: 10.5px; font-weight: 700;
+    padding: 2px 6px; border-radius: 5px; background: var(--bg-subtle); color: var(--text-muted);
+    flex-shrink: 0;
   }}
   .ext-HTML {{ background: var(--accent-soft); color: var(--accent-text); }}
   .ext-DOCX {{ background: var(--accent-soft); color: var(--accent-text); }}
   .ext-XLSX {{ background: var(--ok-bg); color: var(--ok-fg); }}
   .ext-PDF {{ background: var(--err-bg); color: var(--err-fg); }}
   .ext-PPTX {{ background: var(--warn-bg); color: var(--warn-fg); }}
-  .mono {{ font-family: var(--font-mono); font-size: 12px; color: var(--text-muted); white-space: nowrap; }}
+  .mtime {{ font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted); white-space: nowrap; }}
   .actions {{ display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }}
   .copy-btn {{
     display: inline-flex; align-items: center; text-decoration: none;
     border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-secondary);
-    border-radius: 6px; padding: 3px 8px; font-size: 11.5px; cursor: pointer;
+    border-radius: 6px; padding: 3px 8px; font-size: 11.5px; font-family: inherit; cursor: pointer;
+    transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
   }}
   .copy-btn:hover {{ border-color: var(--accent); color: var(--accent-text); }}
   .teamsub-btn {{
     border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 600;
   }}
   .teamsub-btn:hover {{ background: var(--accent); color: #FFFFFF; }}
-  .empty {{ text-align: center; padding: 32px; color: var(--text-muted); }}
+  .empty {{ text-align: center; padding: 36px 16px; color: var(--text-muted); font-size: 13px; }}
+
+  /* Table View for Category / Search */
+  .table-card {{ padding: 0; overflow: hidden; }}
+  table {{ width: 100%; border-collapse: collapse; }}
+  thead th {{
+    text-align: left; font-size: 11.5px; font-weight: 600; color: var(--text-muted);
+    background: var(--bg-subtle); padding: 9px 14px; border-bottom: 1px solid var(--border);
+  }}
+  tbody td {{
+    padding: 9px 14px; border-bottom: 1px solid var(--border); vertical-align: middle;
+  }}
+  tbody tr:last-child td {{ border-bottom: 0; }}
+  tbody tr:hover {{ background: var(--bg-subtle); }}
+
+  @media (max-width: 1180px) {{
+    .kpi-grid {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
+    .dash-grid {{ grid-template-columns: 1fr; }}
+    .pin-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+  }}
+  @media (max-width: 760px) {{
+    .sidebar {{ position: fixed; z-index: 40; height: 100vh; }}
+    .kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    .pin-grid {{ grid-template-columns: 1fr; }}
+  }}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="topbar">
-    <div class="brand">
-      {inline_logo}
-      <div class="brand-text">
-        <h1>{safe_title}</h1>
-        <span class="meta" id="meta"></span>
+<div class="shell">
+  <aside class="sidebar" id="sidebar">
+    <div class="side-top">
+      <div class="brand-box" id="brandHome" title="返回首页">
+        {inline_logo}
+        <div class="brand-meta">
+          <div class="brand-title truncate">{safe_title}</div>
+          <div class="brand-sub truncate" id="brandSub"></div>
+        </div>
       </div>
-    </div>
-    <div class="controls">
-      <input class="search" id="search" type="search" placeholder="搜文件名 / 分类 / 日期 / 扩展名..." />
-      <button class="btn" id="themeBtn">暗色</button>
-    </div>
-  </div>
 
-  <div class="sched-bar" id="schedBar"></div>
-  <div class="pinned" id="pinned"></div>
-  <div class="tabs" id="tabs"></div>
+      <label class="search-box" title="按 Ctrl+K 快速搜索全库文件">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="search" type="search" placeholder="搜索文件..." autocomplete="off" />
+        <kbd class="search-kbd">Ctrl K</kbd>
+      </label>
+    </div>
 
-  <div class="table-box">
-    <table>
-      <thead>
-        <tr>
-          <th style="width:12%">分类</th>
-          <th style="width:48%">文件与目录</th>
-          <th style="width:8%">类型</th>
-          <th style="width:16%">更新时间</th>
-          <th style="width:16%">操作</th>
-        </tr>
-      </thead>
-      <tbody id="tbody"></tbody>
-    </table>
+    <nav class="side-nav" id="sideNav"></nav>
+
+    <div class="side-foot">
+      <button class="nav-item" id="themeBtn" type="button">
+        <span class="nav-left" id="themeLabel"></span>
+      </button>
+      <div class="foot-meta truncate" id="footMeta"></div>
+    </div>
+  </aside>
+
+  <div class="main-col">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="icon-btn" id="toggleSidebarBtn" type="button" title="收起 / 展开侧边栏">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+        </button>
+        <h1 class="page-title truncate" id="pageTitle">首页</h1>
+      </div>
+      <div class="topbar-right" id="topbarRight"></div>
+    </header>
+
+    <main class="content" id="mainContent"></main>
   </div>
 </div>
 
 <script>
 const PORTAL = {data_json};
-let state = {{ cat: "全部", q: "" }};
+
+const ICONS = {{
+  home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>',
+  files: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>',
+  minutes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>',
+  book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/></svg>',
+  table: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/></svg>',
+  slides: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h20"/><path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3"/><path d="m7 21 5-5 5 5"/></svg>',
+  link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+  calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></svg>',
+  pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
+  moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+  sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
+}};
+
+let state = {{ view: "home", q: "" }};
 
 function esc(s) {{
   return String(s).replace(/[&<>"']/g, m => ({{ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }}[m]));
 }}
 
-document.getElementById("meta").textContent = `共 ${{PORTAL.files.length}} 个文件 · 更新于 ${{PORTAL.generatedAt}}`;
-
-const schedBar = document.getElementById("schedBar");
-if (PORTAL.schedule && PORTAL.schedule.length) {{
-  schedBar.innerHTML = `<span class="sched-label">本周例会</span>` + PORTAL.schedule.map(ev => {{
-    const isToday = ev.date === PORTAL.today;
-    const d = ev.date.slice(5);
-    return `<span class="sched-item ${{isToday ? "today" : ""}}"><span class="sched-time">${{esc(d)}} ${{esc(ev.weekday)}} ${{esc(ev.time)}}</span>${{esc(ev.title)}}</span>`;
-  }}).join("");
-}} else {{
-  schedBar.style.display = "none";
+function catIcon(cat) {{
+  const c = cat.toLowerCase();
+  if (c.includes("纪要") || c.includes("minute")) return ICONS.minutes;
+  if (c.includes("转录") || c.includes("transcript")) return ICONS.mic;
+  if (c.includes("学习") || c.includes("study") || c.includes("doc")) return ICONS.book;
+  if (c.includes("表") || c.includes("table") || c.includes("sheet")) return ICONS.table;
+  if (c.includes("汇报") || c.includes("report") || c.includes("slide")) return ICONS.slides;
+  return ICONS.files;
 }}
 
-const pinnedEl = document.getElementById("pinned");
-if (PORTAL.pinned && PORTAL.pinned.length) {{
-  pinnedEl.innerHTML = PORTAL.pinned.map(p => `
-    <a class="pin-card" href="${{p.href}}" target="_blank">
-      <div>
-        <div class="pin-label">${{esc(p.label)}}</div>
-        <div class="pin-cat">${{esc(p.cat)}}</div>
+function findCategory(keywords) {{
+  return PORTAL.categories.find(c => keywords.some(k => c.toLowerCase().includes(k))) || "";
+}}
+
+const counts = {{}};
+PORTAL.files.forEach(f => {{ counts[f.cat] = (counts[f.cat] || 0) + 1; }});
+
+const minutesCat = findCategory(["纪要", "minute"]);
+const transcriptCat = findCategory(["转录", "transcript"]);
+const teamsubCount = PORTAL.files.filter(f => f.teamsub_session).length;
+
+document.getElementById("brandSub").textContent = `${{PORTAL.workspaceName}} · ${{PORTAL.files.length}} 个文件`;
+document.getElementById("footMeta").textContent = `更新于 ${{PORTAL.generatedAt}}`;
+
+function renderThemeBtn() {{
+  const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+  document.getElementById("themeLabel").innerHTML = `${{isDark ? ICONS.sun : ICONS.moon}}<span>${{isDark ? "切换亮色外观" : "切换深色外观"}}</span>`;
+}}
+
+function renderSidebar() {{
+  const navItems = [
+    {{ id: "home", label: "首页", icon: ICONS.home, badge: "" }},
+    ...PORTAL.categories.map(c => ({{ id: c, label: c, icon: catIcon(c), badge: String(counts[c] || 0) }})),
+  ];
+  const allBtn = {{ id: "__all__", label: "全部文件", icon: ICONS.files, badge: String(PORTAL.files.length) }};
+  const activeId = state.q ? "__search__" : state.view;
+  const renderBtn = item => `
+    <button class="nav-item ${{activeId === item.id ? "active" : ""}}" data-view="${{esc(item.id)}}" type="button">
+      <span class="nav-left">${{item.icon}}<span class="truncate">${{esc(item.label)}}</span></span>
+      ${{item.badge ? `<span class="nav-badge">${{esc(item.badge)}}</span>` : ""}}
+    </button>
+  `;
+  document.getElementById("sideNav").innerHTML =
+    navItems.map(renderBtn).join("") + `<div class="nav-sep"></div>` + renderBtn(allBtn);
+}}
+
+function renderActions(f) {{
+  const ts = f.teamsub_session
+    ? `<a class="copy-btn teamsub-btn" href="teamsub://open?session=${{encodeURIComponent(f.teamsub_session)}}">TeamsSub</a>`
+    : "";
+  return `<span class="actions">${{ts}}<button class="copy-btn" type="button" data-path="${{esc(f.abs)}}">复制路径</button></span>`;
+}}
+
+function pickHighlightEvent() {{
+  const events = PORTAL.schedule || [];
+  if (!events.length) return null;
+  const todayList = events.filter(ev => ev.date === PORTAL.today);
+  if (todayList.length) {{
+    const nextToday = todayList.find(ev => ev.time >= PORTAL.nowTime);
+    return {{ ev: nextToday || todayList[0], isToday: true }};
+  }}
+  const future = events.find(ev => ev.date > PORTAL.today);
+  return {{ ev: future || events[0], isToday: false }};
+}}
+
+function renderHome() {{
+  const minutesCnt = minutesCat ? (counts[minutesCat] || 0) : 0;
+  const transcriptCnt = transcriptCat ? (counts[transcriptCat] || 0) : 0;
+  const todaySchedCnt = (PORTAL.schedule || []).filter(e => e.date === PORTAL.today).length;
+
+  const kpis = [
+    {{ label: "总文件数", val: PORTAL.files.length, icon: ICONS.files, tone: "", target: "__all__" }},
+    {{ label: "会议纪要", val: minutesCnt, icon: ICONS.minutes, tone: "accent", target: minutesCat || "__all__" }},
+    {{ label: "会议转录", val: transcriptCnt, icon: ICONS.mic, tone: "", target: transcriptCat || "__all__" }},
+    {{ label: "TeamsSub 联动", val: teamsubCount, icon: ICONS.link, tone: "accent", valTone: "accent", target: transcriptCat || "__all__" }},
+    {{ label: "本周例会", val: (PORTAL.schedule || []).length, icon: ICONS.calendar, tone: todaySchedCnt ? "warn" : "", target: "home" }},
+    {{ label: "置顶快捷", val: (PORTAL.pinned || []).length, icon: ICONS.pin, tone: "ok", target: "home" }},
+  ];
+
+  const kpiHtml = `<div class="kpi-grid">${{kpis.map(k => `
+    <button class="kpi-card" type="button" data-jump="${{esc(k.target)}}">
+      <div class="kpi-head">
+        <span class="kpi-label truncate">${{esc(k.label)}}</span>
+        <span class="kpi-ico ${{k.tone}}">${{k.icon}}</span>
       </div>
-      <span class="ext ext-${{esc(p.ext)}}">${{esc(p.ext)}}</span>
-    </a>
-  `).join("");
-}} else {{
-  pinnedEl.style.display = "none";
+      <div class="kpi-val ${{k.valTone || ""}}">${{k.val}}</div>
+    </button>
+  `).join("")}}</div>`;
+
+  const pinnedHtml = (PORTAL.pinned || []).length
+    ? `<div class="pin-grid">${{PORTAL.pinned.map(p => `
+        <a class="quick-tile" href="${{p.href}}" target="_blank">
+          <div class="quick-main">
+            <div class="quick-label truncate">${{esc(p.label)}}</div>
+            <div class="quick-cat truncate">${{esc(p.cat)}}</div>
+          </div>
+          <span class="ext ext-${{esc(p.ext)}}">${{esc(p.ext)}}</span>
+        </a>
+      `).join("")}}</div>`
+    : `<div class="empty">暂无置顶快捷文件</div>`;
+
+  const recentFiles = PORTAL.files.slice(0, 6);
+  const recentHtml = recentFiles.length
+    ? `<div class="file-list">${{recentFiles.map(f => `
+        <div class="file-row">
+          <div class="file-main">
+            <span class="file-cat-pill">${{esc(f.cat)}}</span>
+            <div class="file-name-wrap">
+              <a class="file-link" href="${{f.href}}" target="_blank" title="${{esc(f.name)}}">${{esc(f.name)}}</a>
+              ${{f.sub ? `<div class="file-sub truncate">${{esc(f.sub)}}</div>` : ""}}
+            </div>
+          </div>
+          <div class="file-right">
+            <span class="ext ext-${{esc(f.ext)}}">${{esc(f.ext)}}</span>
+            <span class="mtime">${{esc(f.mtime.slice(5))}}</span>
+            ${{renderActions(f)}}
+          </div>
+        </div>
+      `).join("")}}</div>`
+    : `<div class="empty">工作区暂无文件</div>`;
+
+  const hi = pickHighlightEvent();
+  const bannerHtml = hi
+    ? `<div class="banner-info">
+        <div class="truncate">
+          <div class="banner-kicker">${{hi.isToday ? "今日例会" : "下一场例会"}} · ${{esc(hi.ev.date.slice(5))}} ${{esc(hi.ev.weekday)}}</div>
+          <div class="banner-title truncate">${{esc(hi.ev.title)}}</div>
+        </div>
+        <div class="banner-right">
+          <div class="banner-time">${{esc(hi.ev.time)}}</div>
+          <div class="banner-tag">${{hi.isToday ? "今日" : esc(hi.ev.weekday)}}</div>
+        </div>
+      </div>`
+    : "";
+
+  const schedListHtml = (PORTAL.schedule || []).length
+    ? `<div class="sched-list">${{PORTAL.schedule.map(ev => {{
+        const isToday = ev.date === PORTAL.today;
+        return `
+          <div class="sched-row">
+            <div class="sched-left">
+              <span class="sched-badge ${{isToday ? "today" : ""}}">${{esc(ev.weekday)}}</span>
+              <span class="sched-title truncate" title="${{esc(ev.title)}}">${{esc(ev.title)}}</span>
+            </div>
+            <span class="sched-dt">${{esc(ev.date.slice(5))}} ${{esc(ev.time)}}</span>
+          </div>`;
+      }}).join("")}}</div>`
+    : `<div class="empty">暂无近期例会安排</div>`;
+
+  return `
+    ${{kpiHtml}}
+    <div class="dash-grid">
+      <section class="card">
+        <div class="sec-head">
+          <div class="sec-title-wrap">
+            <h2 class="sec-title">高频直达</h2>
+            <span class="sec-count">${{(PORTAL.pinned || []).length}}</span>
+          </div>
+          <button class="pmo-btn" type="button" data-jump="__all__">全部文件</button>
+        </div>
+        ${{pinnedHtml}}
+
+        <div class="section-divider"></div>
+
+        <div class="sec-head">
+          <div class="sec-title-wrap">
+            <h2 class="sec-title">最近更新</h2>
+            <span class="sec-count">${{recentFiles.length}}</span>
+          </div>
+          <span class="mtime">按修改时间倒序</span>
+        </div>
+        ${{recentHtml}}
+      </section>
+
+      <section class="card">
+        <div class="sec-head">
+          <div class="sec-title-wrap">
+            <h2 class="sec-title">本周例会 · 近期日程</h2>
+            <span class="sec-count">${{(PORTAL.schedule || []).length}}</span>
+          </div>
+        </div>
+        ${{bannerHtml}}
+        ${{schedListHtml}}
+      </section>
+    </div>
+  `;
 }}
 
-function renderTabs() {{
-  const counts = {{ "全部": PORTAL.files.length }};
-  PORTAL.files.forEach(f => {{ counts[f.cat] = (counts[f.cat] || 0) + 1; }});
-  const cats = ["全部", ...PORTAL.categories.filter(c => counts[c])];
-  document.getElementById("tabs").innerHTML = cats.map(c => `
-    <button class="tab ${{state.cat === c ? "active" : ""}}" data-cat="${{esc(c)}}">${{esc(c)}}<span>${{counts[c] || 0}}</span></button>
-  `).join("");
-}}
-
-function renderTable() {{
-  const rows = PORTAL.files.filter(f => {{
-    if (state.cat !== "全部" && f.cat !== state.cat) return false;
-    if (!state.q) return true;
-    return `${{f.name}} ${{f.cat}} ${{f.sub}} ${{f.ext}} ${{f.mtime}}`.toLowerCase().includes(state.q);
-  }});
-  const tbody = document.getElementById("tbody");
+function renderFileTable(rows) {{
   if (!rows.length) {{
-    tbody.innerHTML = `<tr><td colspan="5" class="empty">无匹配文件</td></tr>`;
+    return `<section class="card"><div class="empty">无匹配文件</div></section>`;
+  }}
+  return `
+    <section class="card table-card">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:12%">分类</th>
+            <th style="width:46%">文件与目录</th>
+            <th style="width:8%">类型</th>
+            <th style="width:16%">更新时间</th>
+            <th style="width:18%">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${{rows.map(f => `
+            <tr>
+              <td><span class="file-cat-pill">${{esc(f.cat)}}</span></td>
+              <td>
+                <a class="file-link" href="${{f.href}}" target="_blank">${{esc(f.name)}}</a>
+                ${{f.sub ? `<div class="file-sub truncate">${{esc(f.sub)}}</div>` : ""}}
+              </td>
+              <td><span class="ext ext-${{esc(f.ext)}}">${{esc(f.ext)}}</span></td>
+              <td class="mtime">${{esc(f.mtime)}}</td>
+              <td>${{renderActions(f)}}</td>
+            </tr>
+          `).join("")}}
+        </tbody>
+      </table>
+    </section>
+  `;
+}}
+
+function renderMain() {{
+  const titleEl = document.getElementById("pageTitle");
+  const rightEl = document.getElementById("topbarRight");
+  const mainEl = document.getElementById("mainContent");
+
+  if (state.q) {{
+    const rows = PORTAL.files.filter(f =>
+      `${{f.name}} ${{f.cat}} ${{f.sub}} ${{f.ext}} ${{f.mtime}}`.toLowerCase().includes(state.q)
+    );
+    titleEl.textContent = `搜索结果 · ${{rows.length}} 项`;
+    rightEl.innerHTML = `<button class="pmo-btn" type="button" id="clearSearchBtn">清空搜索</button>`;
+    mainEl.innerHTML = renderFileTable(rows);
     return;
   }}
-  tbody.innerHTML = rows.map(f => `
-    <tr>
-      <td><span class="mono">${{esc(f.cat)}}</span></td>
-      <td>
-        <a class="file-link" href="${{f.href}}" target="_blank">${{esc(f.name)}}</a>
-        ${{f.sub ? `<span class="subpath">${{esc(f.sub)}}</span>` : ""}}
-      </td>
-      <td><span class="ext ext-${{esc(f.ext)}}">${{esc(f.ext)}}</span></td>
-      <td class="mono">${{esc(f.mtime)}}</td>
-      <td>
-        <span class="actions">
-          ${{f.teamsub_session ? `<a class="copy-btn teamsub-btn" href="teamsub://open?session=${{encodeURIComponent(f.teamsub_session)}}">TeamsSub</a>` : ""}}
-          <button class="copy-btn" data-path="${{esc(f.abs)}}">复制路径</button>
-        </span>
-      </td>
-    </tr>
-  `).join("");
+
+  if (state.view === "home") {{
+    titleEl.textContent = "首页";
+    rightEl.innerHTML = `<span class="mtime">共 ${{PORTAL.files.length}} 个文件</span>`;
+    mainEl.innerHTML = renderHome();
+    return;
+  }}
+
+  const rows = state.view === "__all__"
+    ? PORTAL.files
+    : PORTAL.files.filter(f => f.cat === state.view);
+  titleEl.textContent = state.view === "__all__" ? "全部文件" : state.view;
+  rightEl.innerHTML = `<span class="mtime">${{rows.length}} 个文件</span><button class="pmo-btn" type="button" data-jump="home">返回首页</button>`;
+  mainEl.innerHTML = renderFileTable(rows);
 }}
 
-document.getElementById("tabs").addEventListener("click", e => {{
-  const b = e.target.closest("button[data-cat]");
-  if (!b) return;
-  state.cat = b.dataset.cat;
-  renderTabs();
-  renderTable();
+function renderAll() {{
+  renderThemeBtn();
+  renderSidebar();
+  renderMain();
+}}
+
+document.getElementById("brandHome").addEventListener("click", () => {{
+  state.q = "";
+  document.getElementById("search").value = "";
+  state.view = "home";
+  renderAll();
 }});
 
-document.getElementById("search").addEventListener("input", e => {{
+document.getElementById("sideNav").addEventListener("click", e => {{
+  const btn = e.target.closest("button[data-view]");
+  if (!btn) return;
+  state.q = "";
+  document.getElementById("search").value = "";
+  state.view = btn.dataset.view;
+  renderAll();
+}});
+
+document.addEventListener("click", e => {{
+  const jump = e.target.closest("[data-jump]");
+  if (jump) {{
+    state.q = "";
+    document.getElementById("search").value = "";
+    state.view = jump.dataset.jump;
+    renderAll();
+    return;
+  }}
+  if (e.target.closest("#clearSearchBtn")) {{
+    state.q = "";
+    document.getElementById("search").value = "";
+    renderAll();
+    return;
+  }}
+  const copyBtn = e.target.closest("button.copy-btn[data-path]");
+  if (copyBtn) {{
+    navigator.clipboard?.writeText(copyBtn.dataset.path);
+    const old = copyBtn.textContent;
+    copyBtn.textContent = "已复制";
+    setTimeout(() => copyBtn.textContent = old, 1200);
+  }}
+}});
+
+const searchInput = document.getElementById("search");
+searchInput.addEventListener("input", e => {{
   state.q = e.target.value.trim().toLowerCase();
-  renderTable();
+  renderSidebar();
+  renderMain();
 }});
 
-document.getElementById("tbody").addEventListener("click", e => {{
-  const b = e.target.closest("button.copy-btn");
-  if (!b) return;
-  navigator.clipboard?.writeText(b.dataset.path);
-  const old = b.textContent;
-  b.textContent = "已复制";
-  setTimeout(() => b.textContent = old, 1200);
+document.addEventListener("keydown", e => {{
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {{
+    e.preventDefault();
+    searchInput.focus();
+    searchInput.select();
+  }} else if (e.key === "Escape" && document.activeElement === searchInput) {{
+    searchInput.value = "";
+    state.q = "";
+    searchInput.blur();
+    renderAll();
+  }}
 }});
 
-const themeBtn = document.getElementById("themeBtn");
-themeBtn.addEventListener("click", () => {{
+document.getElementById("themeBtn").addEventListener("click", () => {{
   const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-  document.documentElement.setAttribute("data-theme", isDark ? "light" : "dark");
-  themeBtn.textContent = isDark ? "暗色" : "亮色";
+  const next = isDark ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", next);
+  try {{ localStorage.setItem("helm_portal_theme", next); }} catch {{}}
+  renderThemeBtn();
 }});
 
-renderTabs();
-renderTable();
+document.getElementById("toggleSidebarBtn").addEventListener("click", () => {{
+  document.getElementById("sidebar").classList.toggle("collapsed");
+}});
+
+renderAll();
 </script>
 </body>
 </html>
