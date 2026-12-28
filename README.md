@@ -1,118 +1,81 @@
-# Helm
+**English** · [简体中文](README.zh-CN.md)
 
-Agent-neutral personal work hub & PMO workflow kit for **Antigravity**, **Claude Code**, **Codex**, and **Cursor**.
+<img src="assets/readme/helm.svg" width="100%" alt="Helm turns one transcript into Chinese and English meeting minutes with your agent">
 
-- **Zero frontend, zero third-party runtime dependencies** — pure Python `>= 3.10` standard library.
-- **Single local config** — `~/.helm/config.json` (with `HELM_*` environment variable overrides), shared across all AI hosts.
-- **5 portable workflow skills** — drop into `~/.agents/skills/` for setup, bilingual meeting minutes, cross-channel inbox triage, workspace logging, and meeting coaching.
-- **Lightweight CLI + stdio MCP Server** — workspace init, reverse-chronological changelog, missing minutes scanner, IMAP/SMTP email, Feishu (`lark-cli`), and optional WeChat read-only bridge status.
+# Helm · A personal work hub for AI agents
 
-## Architecture
+Keep transcripts, minutes and change logs in one local project folder. Switch agents and pick up the same files. Helm finds gaps, your agent drafts the missing minutes, and you decide what gets saved or sent.
 
-```text
-~/.helm/config.json          <- Private local config (workspace, email, Feishu, WeChat)
-├── helm (CLI)               <- Interactive setup, project init, changelog, inbox, doctor
-├── helm-mcp (stdio MCP)     <- JSON-RPC 2.0 MCP server for any AI host
-└── skills/                  <- 5 host-agnostic Agent Skills
-    ├── helm-setup
-    ├── helm-meeting-minutes
-    ├── helm-inbox-triage
-    ├── helm-workspace-log
-    └── helm-meeting-coach
-```
+**v1.1.0** · Python 3.10+ · Standard library runtime · [MIT](LICENSE)
 
-## Quick Start
+## Find a missing pair of minutes
 
-### Windows (PowerShell)
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1
-```
-
-### macOS / Linux
+Run these commands from a fresh checkout. The demo creates a local folder and one empty transcript. No account, model or package installation is needed. Use `python3` or `py -3` if needed.
 
 ```bash
-chmod +x ./setup.sh && ./setup.sh
+python -m helm.cli init Demo --root ./helm-demo --language en
+python -c "from pathlib import Path; Path('helm-demo/Transcripts/weekly.md').touch(exist_ok=False)"
+python -m helm.cli minutes missing --root ./helm-demo
 ```
 
-### Pure Python (any OS)
+The scan reports **`missing_count: 1`**. One transcript needs attention. Both `missing_cn` and `missing_en` are true. The scanner checks filenames only, so an empty file counts as present.
+
+For a real meeting, put your notes in `weekly.md`. With the [minutes skill](skills/helm-meeting-minutes/SKILL.md) loaded, ask your agent:
+
+> Draft Chinese and English minutes from weekly.md in helm-demo. Keep speaker names unchanged, flag missing owners and show me both drafts before saving.
+
+The expected files are `Minutes/weekly_中文纪要.md` and `Minutes/weekly_英文纪要.md`. After approval and saving, repeat the scan to see `missing_count: 0`.
+
+## Set up your own workspace
 
 ```bash
 python -m helm.cli setup
 python -m helm.cli doctor
 ```
 
-Optionally install CLI entry points (`helm` and `helm-mcp`):
+Choose a project directory, folder language, minutes language and agent language. Skip all connectors for local use. The wizard prints MCP configuration for your host. For optional skill installation run `pwsh -File ./setup.ps1` on Windows or `bash setup.sh` on macOS/Linux instead of the Python setup command. Existing skill folders are skipped.
+
+Already installed the setup skill? Ask your agent to **initialize Helm for this project and show the planned changes first**.
+
+### Switch projects
 
 ```bash
-pip install -e .
-```
-
-## Workflow Skills
-
-Copy `skills/*` into `~/.agents/skills/` (or let `setup.ps1` / `setup.sh` do it in Stage 4):
-
-| Skill | Purpose |
-| :--- | :--- |
-| `helm-setup` | Guided first-time setup for workspace folders, email, Feishu, and optional WeChat bridge |
-| `helm-meeting-minutes` | Generate split bilingual minutes (`_中文纪要.md` + `_英文纪要.md`), preserve speaker names, read local glossary, and update `变更日志.md` |
-| `helm-inbox-triage` | Scan email, Feishu, and WeChat for action items, prioritize by deadline/urgency, and separate closed vs. pending follow-ups |
-| `helm-workspace-log` | Enforce standard workspace directory hygiene, file naming, and concise reverse-chronological `变更日志.md` entries |
-| `helm-meeting-coach` | Review real meeting transcripts for facilitation, communication clarity, and domain gaps with a tiered study plan |
-
-## Cross-Host MCP Configuration
-
-Point your AI host to `helm/mcp_server.py` (no virtualenv required):
-
-### Antigravity (`~/.gemini/config/mcp_config.json`) / Cursor (`.cursor/mcp.json`)
-
-```json
-{
-  "mcpServers": {
-    "helm": {
-      "command": "python",
-      "args": ["/path/to/helm/helm/mcp_server.py"]
-    }
-  }
-}
-```
-
-### Claude Code
-
-```bash
-claude mcp add helm -- python /path/to/helm/helm/mcp_server.py
-```
-
-### Codex (`~/.codex/config.toml`)
-
-```toml
-[mcp_servers.helm]
-command = "python"
-args = ["/path/to/helm/helm/mcp_server.py"]
-```
-
-## Exposed MCP Tools
-
-- `helm_doctor` — Check config, workspace, email, Feishu, and WeChat bridge health
-- `helm_init_project` — Create standard project folders (`会议转录/`, `会议纪要/`, `项目表格/`, `汇报材料/`, `学习资料/`), `README.md`, and `变更日志.md`
-- `helm_append_changelog` — Prepend a concise entry to `变更日志.md`
-- `helm_list_missing_minutes` — Find transcripts in `会议转录/` missing `_中文纪要.md` or `_英文纪要.md`
-- `helm_email_status` — Verify email config and IMAP connectivity
-- `helm_email_list_inbox` — List recent inbox headers with optional keyword/unread filtering
-- `helm_email_send` — Draft or send plain-text email (requires explicit `confirm=true`)
-- `helm_feishu_status` — Check `lark-cli` availability and login status
-
-## CLI Commands
-
-```bash
-python -m helm.cli doctor
-python -m helm.cli init "My Project" --root ./workspace
-python -m helm.cli log --type 修改 --files "README.md" --summary "Updated project overview"
+python -m helm.cli init Atlas --root ~/Work/Atlas --language en --output both --activate
+python -m helm.cli init Orion --root ~/Work/Orion --language zh --output zh --activate
+python -m helm.cli workspace list
+python -m helm.cli workspace use Atlas
 python -m helm.cli minutes missing
-python -m helm.cli email status
-python -m helm.cli email inbox --limit 10 --keyword "weekly"
 ```
 
-## License
+`--root` is the project directory itself. `--activate` registers it and selects it for subsequent commands. Existing files stay in place. For custom folder names, pass options such as `--folder transcripts=Calls` on first initialization.
 
-MIT
+## Five workflows
+
+| Skill | What you get |
+| --- | --- |
+| [Setup](skills/helm-setup/SKILL.md) | A project folder and checks for optional connections |
+| [Meeting minutes](skills/helm-meeting-minutes/SKILL.md) | Chinese chat notes, English email minutes or both |
+| [Inbox triage](skills/helm-inbox-triage/SKILL.md) | Follow-ups grouped by deadline, with duplicate sources linked |
+| [Workspace log](skills/helm-workspace-log/SKILL.md) | A file plan and a newest-first change log |
+| [Meeting coach](skills/helm-meeting-coach/SKILL.md) | Feedback tied to transcript excerpts and a practice plan |
+
+## Offline portal, schedule & reminders (v1.1.0)
+
+```bash
+python -m helm.cli schedule add --date 2026-06-01 --time 15:00 --title "Weekly Sync"
+python -m helm.cli schedule list
+python -m helm.cli portal
+python -m helm.cli remind test
+python -m helm.cli remind install --lead-minutes 15
+```
+
+- `helm portal` generates a single-file offline HTML workspace index (`工作导航台.html`) with light/dark theme, pinned cards (`portal.pinned` in `~/.helm/config.json`), schedule bar, category tabs, instant search, and copy-path buttons.
+- `helm remind` sends native Windows toast notifications (WinRT with balloon fallback), deduplicated via `~/.helm/reminded.json`, and registers a silent user-level `HelmMeetingReminder` task via `schtasks`.
+
+## Connect an agent
+
+Skills tell the agent how to work. The CLI and eleven stdio MCP tools share the same local settings. Built-in email reads headers and can send plain text. Feishu and WeChat status checks do not supply message history.
+
+**Review before sending.** Skills ask before writes and require fresh approval for every send. The SMTP tool defaults to preview. A caller can send with JSON `confirm: true`, so keep host approval controls enabled. Passwords entered in setup are stored in plain JSON. Prefer `HELM_EMAIL_PASSWORD` at runtime.
+
+[Host configuration, tools and troubleshooting](docs/guide.md) · [Example configuration](templates/config.example.json) · [Example schedule](templates/schedule.example.json) · [License](LICENSE)

@@ -50,19 +50,10 @@ def feishu_status(cfg: dict[str, Any]) -> dict[str, Any]:
         }
 
     res = _run_cli(resolved, ["auth", "status"])
-    parsed: Any = None
-    if res["stdout"]:
-        try:
-            parsed = json.loads(res["stdout"])
-        except Exception:
-            parsed = res["stdout"]
-
     return {
         "installed": True,
         "cli": resolved,
         "authenticated": res["ok"],
-        "status": parsed,
-        "stderr": res["stderr"] if not res["ok"] else "",
         "renewal_command": RENEWAL_COMMAND,
     }
 

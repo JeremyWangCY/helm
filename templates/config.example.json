@@ -1,10 +1,12 @@
 {
   "workspace": {
+    "interaction": "auto",
+    "projects": {},
     "root": "/path/to/your/workspace"
   },
   "email": {
     "address": "you@example.com",
-    "password": "YOUR_APP_PASSWORD_OR_AUTH_CODE",
+    "password": "",
     "imap_host": "imaphz.qiye.163.com",
     "imap_port": 993,
     "smtp_host": "smtphz.qiye.163.com",
@@ -17,5 +19,10 @@
   "wechat": {
     "data_dir": "",
     "cli_entry": ""
+  },
+  "portal": {
+    "title": "",
+    "filename": "工作导航台.html",
+    "pinned": []
   }
 }

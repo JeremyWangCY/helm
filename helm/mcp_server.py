@@ -19,6 +19,8 @@ from helm.cli import run_doctor
 from helm.config import load_config
 from helm.connectors.email_imap import email_list_inbox, email_send, email_status
 from helm.connectors.feishu import feishu_status
+from helm.portal import build_portal
+from helm.schedule import add_event, load_schedule, upcoming_events
 from helm.workspace import append_changelog, init_project, list_missing_minutes
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -41,10 +43,13 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "helm_init_project",
-        "description": "Initialize standard project directories (会议转录/, 会议纪要/, 项目表格/, 汇报材料/, 学习资料/), README.md, and 变更日志.md.",
+        "description": "With user approval, create missing workspace files and directories. Does not switch projects.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "language": {"type": "string", "enum": ["zh", "en"]},
+                "output": {"type": "string", "enum": ["both", "zh", "en"]},
+                "folders": {"type": "object", "description": "Optional names for transcripts, minutes, tables, reports, study."},
                 "project_name": {"type": "string", "description": "Display name of the project."},
                 "root": {"type": "string", "description": "Target directory path; defaults to configured workspace.root."},
             },
@@ -54,7 +59,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "helm_append_changelog",
-        "description": "Prepend a concise reverse-chronological entry to 变更日志.md.",
+        "description": "With user approval, prepend a concise project changelog entry.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -70,7 +75,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "helm_list_missing_minutes",
-        "description": "Scan 会议转录/ and list transcripts missing _中文纪要.md or _英文纪要.md in 会议纪要/.",
+        "description": "List transcripts missing minutes in the configured output languages.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -144,6 +149,46 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "helm_build_portal",
+        "description": "Generate or refresh the offline searchable HTML workspace portal using ~/.helm/config.json and ~/.helm/schedule.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "root": {"type": "string", "description": "Workspace root override."},
+                "output": {"type": "string", "description": "Optional output HTML filename inside workspace."},
+                "title": {"type": "string", "description": "Optional portal title override."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "helm_schedule_list",
+        "description": "List scheduled meetings from ~/.helm/schedule.json, optionally filtered to upcoming events.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "upcoming_only": {"type": "boolean", "default": False},
+                "lead_minutes": {"type": "integer", "default": 15, "minimum": 0},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "helm_schedule_add",
+        "description": "Add or update a meeting entry in ~/.helm/schedule.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "date": {"type": "string", "description": "Meeting date in YYYY-MM-DD format."},
+                "time": {"type": "string", "description": "Meeting start time in HH:MM (24-hour) format."},
+                "title": {"type": "string", "description": "Meeting title."},
+                "weekday": {"type": "string", "description": "Optional weekday label.", "default": ""},
+            },
+            "required": ["date", "time", "title"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -156,6 +201,11 @@ def _resolve_root(args: dict[str, Any], cfg: dict[str, Any]) -> str:
 
 def dispatch_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
     args = arguments or {}
+    if not isinstance(args, dict):
+        raise ValueError("arguments must be an object")
+    for key in ("confirm", "verify_login", "verify_email_login", "unread_only", "upcoming_only"):
+        if key in args and type(args[key]) is not bool:
+            raise ValueError(f"{key} must be a JSON boolean")
     cfg = load_config()
 
     if name == "helm_doctor":
@@ -163,7 +213,8 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]
 
     if name == "helm_init_project":
         root = _resolve_root(args, cfg)
-        return init_project(root, str(args["project_name"]))
+        return init_project(root, str(args["project_name"]), language=args.get("language"),
+                            output=args.get("output"), folders=args.get("folders"))
 
     if name == "helm_append_changelog":
         root = _resolve_root(args, cfg)
@@ -198,22 +249,49 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]
             subject=str(args["subject"]),
             body=str(args["body"]),
             cc=args.get("cc"),
-            confirm=bool(args.get("confirm", False)),
+            confirm=args.get("confirm", False),
         )
 
     if name == "helm_feishu_status":
         return feishu_status(cfg)
+
+    if name == "helm_build_portal":
+        root = _resolve_root(args, cfg)
+        return build_portal(
+            root=root,
+            output_name=args.get("output"),
+            title=args.get("title"),
+        )
+
+    if name == "helm_schedule_list":
+        if args.get("upcoming_only", False):
+            events = upcoming_events(lead_minutes=int(args.get("lead_minutes", 15)))
+        else:
+            events = load_schedule()
+        return {"ok": True, "count": len(events), "events": events}
+
+    if name == "helm_schedule_add":
+        return add_event(
+            date=str(args["date"]),
+            time=str(args["time"]),
+            title=str(args["title"]),
+            weekday=str(args.get("weekday", "")),
+        )
 
     raise KeyError(f"Unknown tool: {name}")
 
 
 def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
     """Process a single JSON-RPC 2.0 request and return a response dict (or None for notifications)."""
+    if not isinstance(request, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid request"}}
     method = request.get("method")
     req_id = request.get("id")
     params = request.get("params") or {}
 
-    if method == "notifications/initialized" or (req_id is None and str(method).startswith("notifications/")):
+    if not isinstance(params, dict):
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid params"}}
+    if req_id is None or method == "notifications/initialized":
         return None
 
     if method == "initialize":
@@ -246,7 +324,7 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
                     "content": [
                         {"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}
                     ],
-                    "isError": False,
+                    "isError": payload.get("ok") is False or payload.get("connected") is False,
                 },
             }
         except KeyError as exc:

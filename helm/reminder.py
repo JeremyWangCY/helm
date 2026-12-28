@@ -1,0 +1,266 @@
+"""Lightweight Windows desktop toast reminder for Helm (pure Python stdlib).
+
+Uses PowerShell + WinRT Windows.UI.Notifications.ToastNotificationManager,
+falling back gracefully to System.Windows.Forms.NotifyIcon balloon tips.
+Deduplicates reminders via ~/.helm/reminded.json.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Any, Callable
+
+from helm.schedule import upcoming_events
+
+DEFAULT_TASK_NAME = "HelmMeetingReminder"
+DEFAULT_AUMID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+
+
+def get_reminded_path(explicit_path: str | Path | None = None) -> Path:
+    if explicit_path:
+        return Path(explicit_path).expanduser()
+    env_path = os.environ.get("HELM_REMINDED", "").strip()
+    if env_path:
+        return Path(env_path).expanduser()
+    return Path.home() / ".helm" / "reminded.json"
+
+
+def _load_reminded(path: Path, now: dt.datetime) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    raw = path.read_text(encoding="utf-8-sig").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+
+    cutoff = (now - dt.timedelta(days=7)).date().isoformat()
+    cleaned: dict[str, str] = {}
+    for key, stamp in data.items():
+        if not isinstance(key, str) or not isinstance(stamp, str):
+            continue
+        date_part = key.split("|", 1)[0]
+        if len(date_part) == 10 and date_part < cutoff:
+            continue
+        cleaned[key] = stamp
+    return cleaned
+
+
+def _save_reminded(path: Path, data: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8")
+    temp = Path(stream.name)
+    try:
+        with stream:
+            json.dump(data, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _ps_escape(text: str) -> str:
+    return text.replace("'", "''")
+
+
+def _build_toast_script(title: str, message: str, app_id: str = DEFAULT_AUMID) -> str:
+    t = _ps_escape(title)
+    m = _ps_escape(message)
+    aid = _ps_escape(app_id)
+    return f"""
+$ErrorActionPreference = 'Stop'
+$title = '{t}'
+$msg = '{m}'
+$appId = '{aid}'
+try {{
+    [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+    $escapedTitle = [System.Security.SecurityElement]::Escape($title)
+    $escapedMsg = [System.Security.SecurityElement]::Escape($msg)
+    $xmlStr = "<toast><visual><binding template='ToastGeneric'><text>$escapedTitle</text><text>$escapedMsg</text></binding></visual></toast>"
+    $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+    $xml.LoadXml($xmlStr)
+    $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
+    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+    Write-Output 'METHOD:winrt'
+}} catch {{
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $icon = New-Object System.Windows.Forms.NotifyIcon
+    $icon.Icon = [System.Drawing.SystemIcons]::Information
+    $icon.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+    $icon.BalloonTipTitle = $title
+    $icon.BalloonTipText = $msg
+    $icon.Visible = $true
+    $icon.ShowBalloonTip(6000)
+    Start-Sleep -Milliseconds 6500
+    $icon.Dispose()
+    Write-Output 'METHOD:balloon'
+}}
+""".strip()
+
+
+def send_windows_toast(title: str, message: str, app_id: str = DEFAULT_AUMID) -> dict[str, Any]:
+    """Display a Windows toast notification via PowerShell WinRT with NotifyIcon fallback."""
+    if sys.platform != "win32":
+        return {"ok": False, "error": "Windows toast notifications are only supported on Windows."}
+
+    script = _build_toast_script(title, message, app_id=app_id)
+    encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    shell = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=20,
+        creationflags=creationflags,
+    )
+    method = "unknown"
+    for line in proc.stdout.splitlines():
+        if line.startswith("METHOD:"):
+            method = line.split(":", 1)[1].strip()
+    return {
+        "ok": proc.returncode == 0,
+        "method": method,
+        "title": title,
+        "message": message,
+        "stderr": proc.stderr.strip(),
+    }
+
+
+def send_test_notification(
+    notifier: Callable[[str, str], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Send a test Windows desktop notification to verify permissions."""
+    fn = notifier or send_windows_toast
+    return fn("Helm 会议提醒 · 测试", "Windows 桌面通知已就绪，会前 15 分钟将自动弹窗提醒。")
+
+
+def check_and_notify(
+    lead_minutes: int = 15,
+    *,
+    now: dt.datetime | None = None,
+    schedule_path: str | Path | None = None,
+    reminded_path: str | Path | None = None,
+    notifier: Callable[[str, str], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Check upcoming meetings within lead_minutes and notify once per event."""
+    current = now or dt.datetime.now()
+    r_path = get_reminded_path(reminded_path)
+    reminded = _load_reminded(r_path, current)
+    upcoming = upcoming_events(lead_minutes=lead_minutes, now=current, schedule_path=schedule_path)
+    fn = notifier or send_windows_toast
+
+    notified: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    errors: list[dict[str, Any]] = []
+    dirty = False
+
+    for ev in upcoming:
+        key = ev["key"]
+        if key in reminded:
+            skipped.append(key)
+            continue
+        title = f"Helm 会议提醒 · {ev['time']}"
+        mins = ev["minutes_until"]
+        when_text = "即将开始" if mins <= 0 else f"还有 {mins} 分钟开始"
+        body = f"{ev['title']}（{when_text}）"
+        res = fn(title, body)
+        if res.get("ok"):
+            reminded[key] = current.isoformat(timespec="seconds")
+            dirty = True
+            notified.append({"key": key, "title": title, "message": body, "method": res.get("method", "")})
+        else:
+            errors.append({"key": key, "error": res.get("error") or res.get("stderr") or "Notification failed"})
+
+    if dirty:
+        _save_reminded(r_path, reminded)
+
+    return {
+        "ok": len(errors) == 0,
+        "checked": len(upcoming),
+        "notified": notified,
+        "skipped_reminded": skipped,
+        "errors": errors,
+        "reminded_path": str(r_path),
+    }
+
+
+def _find_pythonw() -> str:
+    exe = Path(sys.executable)
+    candidate = exe.with_name("pythonw.exe")
+    if candidate.is_file():
+        return str(candidate)
+    found = shutil.which("pythonw.exe") or shutil.which("pythonw")
+    if found:
+        return found
+    return str(exe)
+
+
+def install_windows_task(
+    repo_root: str | Path | None = None,
+    *,
+    lead_minutes: int = 15,
+    interval_minutes: int = 5,
+    task_name: str = DEFAULT_TASK_NAME,
+) -> dict[str, Any]:
+    """Register a user-level Windows Scheduled Task running pythonw.exe silently."""
+    if sys.platform != "win32":
+        return {"ok": False, "error": "Windows Scheduled Task installation is only supported on Windows."}
+    if interval_minutes < 1 or lead_minutes < 0:
+        raise ValueError("interval_minutes must be >= 1 and lead_minutes must be >= 0")
+
+    repo = Path(repo_root).expanduser().resolve() if repo_root else Path(__file__).resolve().parent.parent
+    pythonw = _find_pythonw()
+    snippet = (
+        f"import sys; sys.path.insert(0, r'{repo}'); "
+        f"from helm.reminder import check_and_notify; check_and_notify(lead_minutes={int(lead_minutes)})"
+    )
+    tr_cmd = f'"{pythonw}" -c "{snippet}"'
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.run(
+        [
+            "schtasks",
+            "/Create",
+            "/F",
+            "/SC",
+            "MINUTE",
+            "/MO",
+            str(int(interval_minutes)),
+            "/TN",
+            task_name,
+            "/TR",
+            tr_cmd,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+        creationflags=creationflags,
+    )
+    return {
+        "ok": proc.returncode == 0,
+        "task_name": task_name,
+        "interval_minutes": int(interval_minutes),
+        "lead_minutes": int(lead_minutes),
+        "pythonw": pythonw,
+        "command": tr_cmd,
+        "stdout": proc.stdout.strip(),
+        "stderr": proc.stderr.strip(),
+    }

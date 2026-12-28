@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +71,8 @@ def default_config() -> dict[str, Any]:
     return {
         "workspace": {
             "root": "",
+            "projects": {},
+            "interaction": "auto",
         },
         "email": {
             "address": "",
@@ -86,6 +89,11 @@ def default_config() -> dict[str, Any]:
         "wechat": {
             "data_dir": "",
             "cli_entry": "",
+        },
+        "portal": {
+            "title": "",
+            "filename": "工作导航台.html",
+            "pinned": [],
         },
     }
 
@@ -125,7 +133,7 @@ def _parse_int(value: str, default: int) -> int:
         return default
 
 
-def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
+def load_config(config_path: str | Path | None = None, *, runtime: bool = True) -> dict[str, Any]:
     """Load config from JSON file and apply HELM_* environment overrides."""
     path = get_config_path(config_path)
     cfg = default_config()
@@ -134,8 +142,16 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
         raw = path.read_text(encoding="utf-8-sig")
         if raw.strip():
             data = json.loads(raw)
-            if isinstance(data, dict):
-                cfg = _deep_merge(cfg, data)
+            if not isinstance(data, dict):
+                raise ValueError("Expected a JSON object in Helm config")
+            cfg = _deep_merge(cfg, data)
+
+    if any(not isinstance(cfg[key], dict) for key in default_config()):
+        raise ValueError("Invalid config section")
+    if not isinstance(cfg["workspace"]["projects"], dict):
+        raise ValueError("Expected workspace.projects to be an object")
+    if not runtime:
+        return cfg
 
     env_map = {
         ("workspace", "root"): os.environ.get("HELM_WORKSPACE"),
@@ -171,10 +187,15 @@ def save_config(cfg: dict[str, Any], config_path: str | Path | None = None) -> P
     path = get_config_path(config_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     merged = _deep_merge(default_config(), cfg)
-    path.write_text(
-        json.dumps(merged, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8")
+    temp = Path(stream.name)
+    try:
+        with stream:
+            json.dump(merged, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
     return path
 
 

@@ -6,6 +6,7 @@ import argparse
 import getpass
 import json
 from pathlib import Path
+import shutil
 import sys
 from typing import Any
 
@@ -24,40 +25,93 @@ from helm.config import (
 from helm.connectors.email_imap import email_list_inbox, email_status
 from helm.connectors.feishu import feishu_status
 from helm.connectors.wechat import wechat_status
-from helm.workspace import append_changelog, init_project, list_missing_minutes
+from helm.portal import build_portal
+from helm.reminder import check_and_notify, install_windows_task, send_test_notification
+from helm.schedule import add_event, load_schedule, upcoming_events
+from helm.workspace import OUTPUTS, append_changelog, init_project, layout, list_missing_minutes
 
 
 def run_doctor(cfg: dict[str, Any], verify_email_login: bool = False) -> dict[str, Any]:
     ws_root = str(cfg.get("workspace", {}).get("root", "")).strip()
     ws_path = Path(ws_root).expanduser() if ws_root else None
+    email = email_status(cfg, verify_login=verify_email_login)
     return {
+        "ok": not verify_email_login or email.get("connected", False),
+        "hosts": {name: shutil.which(name) is not None for name in ("claude", "codex", "cursor", "antigravity", "opencode")},
         "version": __version__,
         "config_path": str(get_config_path()),
         "config_exists": get_config_path().is_file(),
         "workspace": {
             "root": ws_root,
             "exists": bool(ws_path and ws_path.is_dir()),
+            "layout": layout(ws_path) if ws_path and ws_path.is_dir() else None,
         },
-        "email": email_status(cfg, verify_login=verify_email_login),
+        "email": email,
         "feishu": feishu_status(cfg),
         "wechat": wechat_status(cfg),
         "config_preview": redact_config(cfg),
     }
 
 
-def _interactive_setup() -> int:
-    print(f"=== Helm Setup Wizard (v{__version__}) ===\n")
-    cfg = load_config()
+def _register(cfg, name, root, **options):
+    ws = cfg["workspace"]
+    projects = ws["projects"]
+    path = str(Path(root).expanduser().resolve())
+    name = name.strip()
+    if not name or (name in projects and projects[name] != path):
+        raise ValueError("Choose a unique, nonempty project name")
+    if ws["root"]:
+        previous = Path(ws["root"]).expanduser().resolve()
+        if str(previous) != path and str(previous) not in projects.values():
+            key = previous.name or "previous"
+            while key in projects or key == name:
+                key += "-old"
+            projects[key] = str(previous)
+    result = init_project(path, name, **options)
+    projects[name] = ws["root"] = path
+    return result
 
-    # Stage 1: Workspace
+
+def _offer_skills() -> None:
+    source = Path(__file__).resolve().parent.parent / "skills"
+    if not source.is_dir():
+        print("Install skills from the Helm checkout.")
+        return
+    if input("Install missing Helm skills in ~/.agents/skills? [y/N] ").strip().lower() != "y":
+        return
+    target = Path.home() / ".agents" / "skills"
+    target.mkdir(parents=True, exist_ok=True)
+    for folder in sorted(source.glob("helm-*")):
+        if not (folder / "SKILL.md").is_file():
+            continue
+        dest = target / folder.name
+        if dest.exists() or dest.is_symlink():
+            print(f"Skipped existing {dest}")
+            continue
+        shutil.copytree(folder, dest)
+        print(f"Installed {dest}")
+
+
+def _interactive_setup() -> int:
+    print(f"=== Helm Setup Wizard (v{__version__}) ===")
+    cfg = load_config(runtime=False)
+    ws = cfg["workspace"]
     print("[Stage 1/4] Workspace & Project")
-    current_root = cfg["workspace"].get("root", "") or str(Path.cwd() / "work")
-    ws_root = input(f"Workspace root [{current_root}]: ").strip() or current_root
-    project_name = input("Initial project name (leave blank to skip init): ").strip()
-    cfg["workspace"]["root"] = ws_root
-    if project_name:
-        res = init_project(ws_root, project_name)
-        print(f"  Initialized: {res['root']} (dirs: {res['created_dirs']}, files: {res['created_files']})")
+    default = ws["root"] or str(Path.home() / "HelmWork")
+    root = Path(input(f"Workspace root [{default}]: ").strip() or default).expanduser().resolve()
+    name = next((k for k, v in ws["projects"].items() if v == str(root)), root.name or "work")
+    project = input(f"Project [{name}]: ").strip() or name
+    current = layout(root)
+    lang = input(f"Folders zh/en [{current['language']}]: ").strip() or current["language"]
+    output = input(f"Minutes zh/en/both [{current['output']}]: ").strip() or current["output"]
+    interaction = input(f"Agent language auto/zh/en [{ws['interaction']}]: ").strip() or ws["interaction"]
+    if interaction not in ("auto", "zh", "en"):
+        raise ValueError("Choose auto, zh or en")
+    ws["interaction"] = interaction
+    if input(f"Create missing files in {root} and save local settings? [y/N] ").lower() != "y":
+        print("Setup cancelled.")
+        return 2
+    _register(cfg, project, root, language=lang, output=output)
 
     # Stage 2: Email
     print("\n[Stage 2/4] Email (IMAP / SMTP)")
@@ -67,6 +121,9 @@ def _interactive_setup() -> int:
     print("  7. Custom IMAP/SMTP")
     print("  0. Skip / keep current")
     choice = input("Select email provider [0]: ").strip() or "0"
+    if choice not in {"0", "1", "2", "3", "4", "5", "6", "7"}:
+        raise ValueError("Choose a provider from 0 to 7")
+    old_account = tuple(cfg["email"][k] for k in ("address", "imap_host", "smtp_host"))
     if choice in {"1", "2", "3", "4", "5", "6"}:
         preset = EMAIL_PRESETS[preset_keys[int(choice) - 1]]
         cfg["email"]["imap_host"] = preset["imap_host"]
@@ -77,9 +134,6 @@ def _interactive_setup() -> int:
         addr = input(f"Email address [{cfg['email'].get('address', '')}]: ").strip()
         if addr:
             cfg["email"]["address"] = addr
-        pwd = getpass.getpass("Auth code / app password (hidden, Enter to keep current): ")
-        if pwd:
-            cfg["email"]["password"] = pwd
     elif choice == "7":
         addr = input(f"Email address [{cfg['email'].get('address', '')}]: ").strip()
         if addr:
@@ -96,7 +150,11 @@ def _interactive_setup() -> int:
         smtp_p = input(f"SMTP port [{cfg['email'].get('smtp_port', 465)}]: ").strip()
         if smtp_p.isdigit():
             cfg["email"]["smtp_port"] = int(smtp_p)
-        pwd = getpass.getpass("Auth code / app password (hidden, Enter to keep current): ")
+        cfg["email"]["use_ssl"] = input("Use implicit TLS? [Y/n] ").lower() != "n"
+    if choice != "0":
+        if old_account != tuple(cfg["email"][k] for k in ("address", "imap_host", "smtp_host")):
+            cfg["email"]["password"] = ""
+        pwd = getpass.getpass("App password (stored in plain JSON, Enter to skip/keep): ")
         if pwd:
             cfg["email"]["password"] = pwd
 
@@ -127,6 +185,10 @@ def _interactive_setup() -> int:
         }
     }
     print(json.dumps(snippet, ensure_ascii=False, indent=2))
+    print(f'Claude Code: claude mcp add helm -- "{sys.executable}" "{mcp_path}"')
+    print('[mcp_servers.helm]')
+    print(f"command = {json.dumps(sys.executable, ensure_ascii=False)}")
+    print(f"args = {json.dumps([str(mcp_path)], ensure_ascii=False)}")
     return 0
 
 
@@ -144,7 +206,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"helm {__version__}")
     sub = parser.add_subparsers(dest="command")
 
-    sub.add_parser("setup", help="Interactive setup wizard")
+    setup = sub.add_parser("setup", help="Interactive setup wizard")
+    setup.add_argument("--offer-skills", action="store_true", help="Offer to install missing skills from checkout")
 
     p_doctor = sub.add_parser("doctor", help="Check Helm configuration and connectors")
     p_doctor.add_argument("--verify-email", action="store_true", help="Attempt live IMAP login")
@@ -174,10 +237,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_missing = min_sub.add_parser("missing", help="Find transcripts missing bilingual minutes")
     p_missing.add_argument("--root", help="Workspace root override")
 
+    p_portal = sub.add_parser("portal", help="Build offline HTML workspace portal")
+    p_portal.add_argument("--root", help="Workspace root override")
+    p_portal.add_argument("--output", help="Output HTML filename inside workspace")
+    p_portal.add_argument("--title", help="Portal page title override")
+
+    p_sched = sub.add_parser("schedule", help="Manage meeting schedule (~/.helm/schedule.json)")
+    sched_sub = p_sched.add_subparsers(dest="schedule_cmd")
+    p_slist = sched_sub.add_parser("list", help="List scheduled meetings")
+    p_slist.add_argument("--upcoming", action="store_true", help="Only show upcoming meetings within lead window")
+    p_slist.add_argument("--lead-minutes", type=int, default=15, help="Lead window in minutes for --upcoming")
+    p_sadd = sched_sub.add_parser("add", help="Add or update a scheduled meeting")
+    p_sadd.add_argument("--date", required=True, help="Meeting date (YYYY-MM-DD)")
+    p_sadd.add_argument("--time", required=True, help="Meeting start time (HH:MM)")
+    p_sadd.add_argument("--title", required=True, help="Meeting title")
+    p_sadd.add_argument("--weekday", default="", help="Optional weekday label (auto-computed if omitted)")
+
+    p_rem = sub.add_parser("remind", help="Windows desktop meeting reminder")
+    rem_sub = p_rem.add_subparsers(dest="remind_cmd")
+    p_rcheck = rem_sub.add_parser("check", help="Check upcoming meetings and send toast reminders")
+    p_rcheck.add_argument("--lead-minutes", type=int, default=15, help="Lead window in minutes (default: 15)")
+    rem_sub.add_parser("test", help="Send a test Windows toast notification")
+    p_rinst = rem_sub.add_parser("install", help="Register Windows Scheduled Task (HelmMeetingReminder)")
+    p_rinst.add_argument("--repo-root", help="Helm repository root path")
+    p_rinst.add_argument("--lead-minutes", type=int, default=15, help="Lead window in minutes (default: 15)")
+    p_rinst.add_argument("--interval", type=int, default=5, help="Check interval in minutes (default: 5)")
+
+    p_init.add_argument("--language", choices=("zh", "en"))
+    p_init.add_argument("--output", choices=OUTPUTS)
+    p_init.add_argument("--folder", action="append", default=[], metavar="KEY=NAME")
+    p_init.add_argument("--activate", action="store_true", help="Register and select this project")
+    workspace = sub.add_parser("workspace", help="List or select registered projects")
+    commands = workspace.add_subparsers(dest="action", required=True)
+    commands.add_parser("list")
+    commands.add_parser("use").add_argument("name")
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def _run(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -186,17 +283,43 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "setup":
-        return _interactive_setup()
+        status = _interactive_setup()
+        if status == 0 and args.offer_skills:
+            _offer_skills()
+        return status
+
+    if args.command == "workspace":
+        stored = load_config(runtime=False)
+        ws = stored["workspace"]
+        if args.action == "use":
+            root = ws["projects"].get(args.name)
+            if not root or not Path(root).is_dir():
+                raise ValueError("Unknown or missing project. Run workspace list.")
+            layout(root)
+            ws["root"] = root
+            save_config(stored)
+        print(json.dumps({**ws, "effective_root": load_config()["workspace"]["root"]}, ensure_ascii=False, indent=2))
+        return 0
 
     cfg = load_config()
-
     if args.command == "doctor":
-        print(json.dumps(run_doctor(cfg, verify_email_login=args.verify_email), ensure_ascii=False, indent=2))
-        return 0
+        result = run_doctor(cfg, verify_email_login=args.verify_email)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result["ok"] else 1
 
     if args.command == "init":
         root = args.root or cfg["workspace"].get("root") or str(Path.cwd())
-        res = init_project(root, args.project)
+        folders = dict(pair.split("=", 1) for pair in args.folder)
+        options = dict(language=args.language, output=args.output, folders=folders)
+        if args.activate:
+            if not args.root:
+                raise ValueError("Provide --root when using --activate")
+            stored = load_config(runtime=False)
+            res = _register(stored, args.project, root, **options)
+            save_config(stored)
+            res["effective_root"] = load_config()["workspace"]["root"]
+        else:
+            res = init_project(root, args.project, **options)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 
@@ -210,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.email_cmd == "status":
             res = email_status(cfg, verify_login=not args.offline)
             print(json.dumps(res, ensure_ascii=False, indent=2))
-            return 0 if res.get("configured") else 1
+            return 0 if res.get("configured" if args.offline else "connected") else 1
         if args.email_cmd == "inbox":
             res = email_list_inbox(cfg, limit=args.limit, keyword=args.keyword, unread_only=args.unread)
             print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -223,11 +346,57 @@ def main(argv: list[str] | None = None) -> int:
             root = _resolve_root(args.root, cfg)
             res = list_missing_minutes(root)
             print(json.dumps(res, ensure_ascii=False, indent=2))
-            return 0
+            return 0 if res["transcripts_dir_exists"] else 1
         parser.parse_args(["minutes", "--help"])
         return 0
 
+    if args.command == "portal":
+        root = _resolve_root(args.root, cfg)
+        res = build_portal(root, output_name=args.output, title=args.title)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if args.command == "schedule":
+        if args.schedule_cmd == "list":
+            events = upcoming_events(lead_minutes=args.lead_minutes) if args.upcoming else load_schedule()
+            print(json.dumps({"ok": True, "count": len(events), "events": events}, ensure_ascii=False, indent=2))
+            return 0
+        if args.schedule_cmd == "add":
+            res = add_event(args.date, args.time, args.title, weekday=args.weekday)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok") else 1
+        parser.parse_args(["schedule", "--help"])
+        return 0
+
+    if args.command == "remind":
+        if args.remind_cmd == "check":
+            res = check_and_notify(lead_minutes=args.lead_minutes)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok") else 1
+        if args.remind_cmd == "test":
+            res = send_test_notification()
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok") else 1
+        if args.remind_cmd == "install":
+            res = install_windows_task(
+                repo_root=args.repo_root,
+                lead_minutes=args.lead_minutes,
+                interval_minutes=args.interval,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok") else 1
+        parser.parse_args(["remind", "--help"])
+        return 0
+
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        return _run(argv)
+    except (ValueError, OSError, EOFError) as exc:
+        print(f"Helm: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

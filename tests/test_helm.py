@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,9 @@ import unittest
 
 from helm.config import load_config, redact_config, save_config
 from helm.connectors.email_imap import email_send, email_status
+from helm.portal import build_portal
+from helm.reminder import check_and_notify, send_test_notification
+from helm.schedule import add_event, load_schedule, upcoming_events
 from helm.workspace import STANDARD_DIRS, append_changelog, init_project, list_missing_minutes
 
 
@@ -223,6 +227,9 @@ class TestMcpServerStdio(unittest.TestCase):
                 "helm_email_list_inbox",
                 "helm_email_send",
                 "helm_feishu_status",
+                "helm_build_portal",
+                "helm_schedule_list",
+                "helm_schedule_add",
             }
             self.assertEqual(tool_names, expected)
 
@@ -241,8 +248,142 @@ class TestMcpServerStdio(unittest.TestCase):
 
             # 6: doctor
             doc_payload = json.loads(responses[5]["result"]["content"][0]["text"])
-            self.assertEqual(doc_payload["version"], "1.0.0")
+            self.assertEqual(doc_payload["version"], "1.1.0")
             self.assertTrue(doc_payload["workspace"]["exists"])
+
+
+class TestSchedule(unittest.TestCase):
+    def test_add_load_env_override_and_upcoming(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sched_path = Path(tmp) / "schedule.json"
+            old_env = os.environ.get("HELM_SCHEDULE")
+            try:
+                os.environ["HELM_SCHEDULE"] = str(sched_path)
+                res1 = add_event("2026-06-01", "15:00", "Weekly Sync")
+                self.assertTrue(res1["ok"])
+                self.assertEqual(res1["event"]["weekday"], "周一")
+                # Duplicate same date/time/title updates instead of duplicating
+                res_dup = add_event("2026-06-01", "15:00", "Weekly Sync", weekday="Mon")
+                self.assertTrue(res_dup["updated"])
+                self.assertEqual(res_dup["total"], 1)
+
+                add_event("2026-06-01", "14:40", "Past Sync")
+                add_event("2026-06-01", "15:10", "Soon Sync")
+                add_event("2026-06-01", "15:30", "Later Sync")
+
+                loaded = load_schedule()
+                self.assertEqual(len(loaded), 4)
+                self.assertEqual([e["time"] for e in loaded], ["14:40", "15:00", "15:10", "15:30"])
+
+                now = dt.datetime(2026, 6, 1, 14, 55)
+                up = upcoming_events(lead_minutes=15, now=now)
+                self.assertEqual([e["title"] for e in up], ["Weekly Sync", "Soon Sync"])
+                self.assertEqual([e["minutes_until"] for e in up], [5, 15])
+            finally:
+                if old_env is None:
+                    os.environ.pop("HELM_SCHEDULE", None)
+                else:
+                    os.environ["HELM_SCHEDULE"] = old_env
+
+
+class TestPortal(unittest.TestCase):
+    def test_build_portal_default_and_configured_pinned(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "demo_ws"
+            cfg_path = Path(tmp) / "config.json"
+            sched_path = Path(tmp) / "schedule.json"
+            init_project(root, "Demo")
+            (root / "学习资料").mkdir(exist_ok=True)
+            (root / "学习资料" / "guide.html").write_text("<h1>Guide</h1>", encoding="utf-8")
+            (root / "学习资料" / "~$temp.docx").write_text("temp", encoding="utf-8")
+            (root / ".hidden").write_text("secret", encoding="utf-8")
+
+            add_event("2026-06-01", "15:00", "Demo Meeting", schedule_path=sched_path)
+            save_config({"workspace": {"root": str(root)}}, config_path=cfg_path)
+
+            res = build_portal(
+                config_path=cfg_path,
+                schedule_path=sched_path,
+                now=dt.datetime(2026, 6, 1, 10, 0),
+            )
+            self.assertTrue(res["ok"])
+            out_file = Path(res["output"])
+            self.assertTrue(out_file.is_file())
+            self.assertEqual(res["schedule_count"], 1)
+            self.assertGreaterEqual(res["pinned_count"], 2)  # guide.html + 变更日志.md
+
+            html_text = out_file.read_text(encoding="utf-8")
+            self.assertIn("guide.html", html_text)
+            self.assertIn("Demo Meeting", html_text)
+            self.assertNotIn("~$temp.docx", html_text)
+            self.assertNotIn(".hidden", html_text)
+            self.assertNotIn('"name": "工作导航台.html"', html_text)
+
+            # Custom portal.pinned from config.json
+            save_config(
+                {
+                    "workspace": {"root": str(root)},
+                    "portal": {
+                        "title": "Custom Hub",
+                        "pinned": [{"file": "guide.html", "label": "Quick Guide", "category": "学习资料"}],
+                    },
+                },
+                config_path=cfg_path,
+            )
+            res2 = build_portal(config_path=cfg_path, schedule_path=sched_path)
+            self.assertEqual(res2["pinned_count"], 1)
+            self.assertEqual(res2["title"], "Custom Hub")
+            self.assertIn("Quick Guide", Path(res2["output"]).read_text(encoding="utf-8"))
+
+
+class TestReminder(unittest.TestCase):
+    def test_check_and_notify_window_and_dedup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sched_path = Path(tmp) / "schedule.json"
+            rem_path = Path(tmp) / "reminded.json"
+            add_event("2026-06-01", "15:00", "Standup", schedule_path=sched_path)
+            add_event("2026-06-01", "15:25", "Too Far", schedule_path=sched_path)
+            add_event("2026-06-01", "14:50", "Already Past", schedule_path=sched_path)
+
+            sent: list[tuple[str, str]] = []
+
+            def fake_notify(title: str, message: str) -> dict:
+                sent.append((title, message))
+                return {"ok": True, "method": "mock"}
+
+            now = dt.datetime(2026, 6, 1, 14, 52)
+            first = check_and_notify(
+                lead_minutes=15,
+                now=now,
+                schedule_path=sched_path,
+                reminded_path=rem_path,
+                notifier=fake_notify,
+            )
+            self.assertTrue(first["ok"])
+            self.assertEqual(first["checked"], 1)
+            self.assertEqual(len(first["notified"]), 1)
+            self.assertEqual(len(sent), 1)
+            self.assertIn("15:00", sent[0][0])
+            self.assertIn("Standup", sent[0][1])
+            self.assertIn("8 分钟", sent[0][1])
+
+            # Second run in same window must deduplicate via reminded.json
+            second = check_and_notify(
+                lead_minutes=15,
+                now=dt.datetime(2026, 6, 1, 14, 55),
+                schedule_path=sched_path,
+                reminded_path=rem_path,
+                notifier=fake_notify,
+            )
+            self.assertTrue(second["ok"])
+            self.assertEqual(len(second["notified"]), 0)
+            self.assertEqual(len(second["skipped_reminded"]), 1)
+            self.assertEqual(len(sent), 1)
+
+            # Test notification helper
+            t_res = send_test_notification(notifier=fake_notify)
+            self.assertTrue(t_res["ok"])
+            self.assertEqual(len(sent), 2)
 
 
 if __name__ == "__main__":

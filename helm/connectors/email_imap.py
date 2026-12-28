@@ -7,6 +7,7 @@ from email.header import decode_header
 from email.message import EmailMessage
 import imaplib
 import smtplib
+import ssl
 from typing import Any
 
 
@@ -43,13 +44,14 @@ def _open_imap(ecfg: dict[str, Any], timeout: int = 15) -> imaplib.IMAP4:
     use_ssl = bool(ecfg.get("use_ssl", True))
     client: imaplib.IMAP4
     if use_ssl:
-        client = imaplib.IMAP4_SSL(host, port, timeout=timeout)
+        client = imaplib.IMAP4_SSL(host, port, timeout=timeout, ssl_context=ssl.create_default_context())
     else:
         client = imaplib.IMAP4(host, port, timeout=timeout)
         try:
-            client.starttls()
+            client.starttls(ssl_context=ssl.create_default_context())
         except Exception:
-            pass
+            client.shutdown()
+            raise
     client.login(str(ecfg["address"]).strip(), str(ecfg["password"]))
     return client
 
@@ -76,6 +78,8 @@ def email_status(cfg: dict[str, Any], verify_login: bool = True) -> dict[str, An
     try:
         client = _open_imap(ecfg)
         typ, data = client.select("INBOX", readonly=True)
+        if typ != "OK":
+            raise RuntimeError("Cannot open INBOX")
         total = int(data[0].decode("ascii", errors="ignore")) if typ == "OK" and data and data[0] else 0
         result["connected"] = True
         result["inbox_count"] = total
@@ -119,7 +123,9 @@ def email_list_inbox(
 
         criteria = "UNSEEN" if unread_only else "ALL"
         typ, data = client.search(None, criteria)
-        if typ != "OK" or not data or not data[0]:
+        if typ != "OK":
+            return {"ok": False, "error": "IMAP search failed", "messages": []}
+        if not data or not data[0]:
             return {"ok": True, "folder": folder, "total_matched": 0, "messages": []}
 
         all_ids = data[0].split()
@@ -208,7 +214,7 @@ def email_send(
     if not to_list:
         return {"ok": False, "sent": False, "error": "At least one recipient in 'to' is required."}
 
-    if not confirm:
+    if confirm is not True:
         return {
             "ok": True,
             "sent": False,
@@ -237,14 +243,16 @@ def email_send(
 
     try:
         if use_ssl:
-            with smtplib.SMTP_SSL(host, port, timeout=15) as server:
+            with smtplib.SMTP_SSL(host, port, timeout=15, context=ssl.create_default_context()) as server:
                 server.login(str(ecfg["address"]).strip(), str(ecfg["password"]))
-                server.send_message(msg, to_addrs=to_list + cc_list)
+                refused = server.send_message(msg, to_addrs=to_list + cc_list)
         else:
             with smtplib.SMTP(host, port, timeout=15) as server:
-                server.starttls()
+                server.starttls(context=ssl.create_default_context())
                 server.login(str(ecfg["address"]).strip(), str(ecfg["password"]))
-                server.send_message(msg, to_addrs=to_list + cc_list)
+                refused = server.send_message(msg, to_addrs=to_list + cc_list)
+        if refused:
+            return {"ok": False, "sent": True, "partial": True, "refused": list(refused)}
         return {
             "ok": True,
             "sent": True,

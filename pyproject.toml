@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "helm-workhub"
-version = "1.0.0"
+version = "1.1.0"
 description = "Agent-neutral personal work hub & PMO workflow kit: interactive setup, cross-host skills, and lightweight MCP/CLI for email, Feishu, and WeChat"
 readme = "README.md"
 license = { file = "LICENSE" }

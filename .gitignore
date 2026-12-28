@@ -29,3 +29,7 @@ build/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local Helm workspace settings and quick start
+.helm-workspace.json
+/helm-demo/

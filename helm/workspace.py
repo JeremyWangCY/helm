@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -23,61 +24,81 @@ def _escape_md_cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\r\n", " ").replace("\n", " ").strip()
 
 
-def init_project(root: str | Path, project_name: str) -> dict[str, Any]:
-    """Create standard workspace directories, README.md, and 变更日志.md."""
-    root_path = Path(root).expanduser().resolve()
-    root_path.mkdir(parents=True, exist_ok=True)
+LAYOUT = ".helm-workspace.json"
+KEYS = ("transcripts", "minutes", "tables", "reports", "study")
+EN_DIRS = ("Transcripts", "Minutes", "Tables", "Reports", "Study")
+OUTPUTS = ("both", "zh", "en")
 
-    created_dirs: list[str] = []
-    for name in STANDARD_DIRS:
-        target = root_path / name
-        if not target.exists():
-            target.mkdir(parents=True, exist_ok=True)
+
+def layout(root: str | Path, language=None, output=None, folders=None) -> dict:
+    path = Path(root).expanduser().resolve()
+    marker = path / LAYOUT
+    existing = marker.is_file()
+    saved = json.loads(marker.read_text(encoding="utf-8-sig")) if existing else {}
+    if not isinstance(saved, dict):
+        raise ValueError("Invalid workspace metadata")
+    lang = language or saved.get("language", "zh")
+    mode = output or saved.get("output", "both")
+    if lang not in ("zh", "en") or mode not in OUTPUTS:
+        raise ValueError("Invalid workspace language or output")
+    names = dict(zip(KEYS, EN_DIRS if lang == "en" else STANDARD_DIRS))
+    for mapping in (saved.get("folders", {}), folders or {}):
+        if not isinstance(mapping, dict) or mapping.keys() - names.keys():
+            raise ValueError(f"Folder keys must be one of {KEYS}")
+        names.update(mapping)
+    for name in names.values():
+        if (not isinstance(name, str) or not name.strip(" .") or name != name.strip()
+                or any(c in name for c in '/\\:*?"<>|\r\n') or name.endswith(".")
+                or (path / name).resolve().parent != path):
+            raise ValueError("Use a single folder name inside the workspace")
+    reserved = {LAYOUT, "readme.md", "changelog.md", "变更日志.md"}
+    if len(reserved | {v.casefold() for v in names.values()}) != len(reserved) + len(names):
+        raise ValueError("Workspace folder names must be distinct")
+    result = {"language": lang, "output": mode, "folders": names}
+    if existing and (language or output or folders) and result != saved:
+        raise ValueError(f"Existing layout preserved. Review {marker} before changing settings.")
+    return result
+
+
+def init_project(root: str | Path, project_name: str, *, language=None, output=None, folders=None) -> dict:
+    """Create missing files only. A project name never adds a path component."""
+    base = Path(root).expanduser().resolve()
+    settings = layout(base, language, output, folders)
+    names = settings["folders"]
+    en = settings["language"] == "en"
+    log = "CHANGELOG.md" if en else "变更日志.md"
+    if not (base / LAYOUT).exists():
+        other = STANDARD_DIRS if en else EN_DIRS
+        if any((base / name).is_dir() and name not in names.values() for name in other[:2]):
+            raise ValueError("Existing folders detected. Match their language or supply explicit folder names.")
+    base.mkdir(parents=True, exist_ok=True)
+    created_dirs, created_files = [], []
+    for name in names.values():
+        if not (base / name).is_dir():
+            (base / name).mkdir()
             created_dirs.append(name)
-
-    created_files: list[str] = []
-    readme_path = root_path / "README.md"
-    if not readme_path.exists():
-        readme_content = f"""# {project_name}
-
-## 目录结构
-
-| 目录 / 文件 | 用途 |
-| :--- | :--- |
-| `会议转录/` | 原始会议转录文件，命名 `<会议名>_YYYY-MM-DD.md` |
-| `会议纪要/` | 双语分文件纪要：`<会议名>_YYYY-MM-DD_中文纪要.md` 与 `_英文纪要.md` |
-| `项目表格/` | 进度计划、问题清单、BOM 与追踪台账 |
-| `汇报材料/` | 周报、评审 PPT 与对外汇报文件 |
-| `学习资料/` | 术语表、系统图解与复盘笔记 |
-| `变更日志.md` | 按时间倒序记录全部文件新增、修改、归位与纪要产出 |
-"""
-        readme_path.write_text(readme_content, encoding="utf-8")
-        created_files.append("README.md")
-
-    changelog_path = root_path / "变更日志.md"
-    if not changelog_path.exists():
-        now = datetime.now()
-        date_str = now.strftime("%Y-%m-%d")
-        time_str = now.strftime("%H:%M")
-        changelog_content = f"""# {project_name} 变更与文件留档日志
-
-> 凡经手的新增、修改、移动/重命名、交付文件归档及自动生成的会议纪要，均按时间倒序记录于此。
-
-## {date_str}
-
-| 时间 | 类型 | 涉及文件 / 目录 | 变更摘要与来源 | 备注 |
-| :--- | :--- | :--- | :--- | :--- |
-| {time_str} | 初始化 | `会议转录/`、`会议纪要/`、`项目表格/`、`汇报材料/`、`学习资料/`、`README.md` | 初始化标准工作区目录与留档规范 | 由 Helm 自动生成 |
-"""
-        changelog_path.write_text(changelog_content, encoding="utf-8")
-        created_files.append("变更日志.md")
-
-    return {
-        "root": str(root_path),
-        "project_name": project_name,
-        "created_dirs": created_dirs,
-        "created_files": created_files,
+    heading = "Workspace" if en else "目录结构"
+    labels = KEYS if en else STANDARD_DIRS
+    rows = [f"- {label} → `{names[key]}/`" for label, key in zip(labels, KEYS)]
+    title = "Change log" if en else "变更日志"
+    files = {
+        LAYOUT: json.dumps(settings, ensure_ascii=False, indent=2) + "\n",
+        "README.md": f"# {project_name}\n\n## {heading}\n\n" + "\n".join(rows + [f"- {log}"]) + "\n",
+        log: f"# {project_name} · {title}\n",
     }
+    for name, content in files.items():
+        dest = base / name
+        if dest.is_symlink():
+            raise ValueError(f"Refusing symlink: {name}")
+        if not dest.exists():
+            with dest.open("x", encoding="utf-8") as stream:
+                stream.write(content)
+            created_files.append(name)
+    if log in created_files:
+        append_changelog(base, "Init" if en else "初始化", ", ".join(created_dirs + created_files),
+                         "Workspace initialized" if en else "初始化工作空间")
+    return {"root": str(base), "project_name": project_name, "created_dirs": created_dirs,
+            "created_files": created_files, **settings}
 
 
 def append_changelog(
@@ -92,7 +113,11 @@ def append_changelog(
     """Prepend a concise entry to 变更日志.md in reverse chronological order."""
     root_path = Path(root).expanduser().resolve()
     root_path.mkdir(parents=True, exist_ok=True)
-    changelog_path = root_path / "变更日志.md"
+    en = layout(root_path)["language"] == "en"
+    changelog_path = root_path / ("CHANGELOG.md" if en else "变更日志.md")
+    if changelog_path.is_symlink():
+        raise ValueError("Refusing to write through a changelog symlink")
+    header = "| Time | Type | Files | Summary | Note |" if en else "| 时间 | 类型 | 涉及文件 / 目录 | 变更摘要与来源 | 备注 |"
 
     now = datetime.now()
     date_val = date_str or now.strftime("%Y-%m-%d")
@@ -106,24 +131,8 @@ def append_changelog(
         f"| {_escape_md_cell(note)} |"
     )
 
-    if not changelog_path.exists():
-        content = (
-            "# 变更与文件留档日志\n\n"
-            "> 凡经手的新增、修改、移动/重命名、交付文件归档及自动生成的会议纪要，均按时间倒序记录于此。\n\n"
-            f"## {date_val}\n\n"
-            "| 时间 | 类型 | 涉及文件 / 目录 | 变更摘要与来源 | 备注 |\n"
-            "| :--- | :--- | :--- | :--- | :--- |\n"
-            f"{row}\n"
-        )
-        changelog_path.write_text(content, encoding="utf-8")
-        return {
-            "path": str(changelog_path),
-            "date": date_val,
-            "time": time_val,
-            "row": row,
-        }
-
-    lines = changelog_path.read_text(encoding="utf-8-sig").splitlines()
+    lines = (changelog_path.read_text(encoding="utf-8-sig").splitlines()
+             if changelog_path.exists() else ["# Change log" if en else "# 变更日志"])
     date_heading = f"## {date_val}"
 
     # Case 1: Today's date section already exists -> insert right after table separator row.
@@ -146,7 +155,7 @@ def append_changelog(
             lines.insert(insert_idx, row)
         else:
             lines.insert(heading_idx + 1, "")
-            lines.insert(heading_idx + 2, "| 时间 | 类型 | 涉及文件 / 目录 | 变更摘要与来源 | 备注 |")
+            lines.insert(heading_idx + 2, header)
             lines.insert(heading_idx + 3, "| :--- | :--- | :--- | :--- | :--- |")
             lines.insert(heading_idx + 4, row)
     else:
@@ -160,7 +169,7 @@ def append_changelog(
         new_block = [
             date_heading,
             "",
-            "| 时间 | 类型 | 涉及文件 / 目录 | 变更摘要与来源 | 备注 |",
+            header,
             "| :--- | :--- | :--- | :--- | :--- |",
             row,
             "",
@@ -184,13 +193,14 @@ def append_changelog(
 def list_missing_minutes(root: str | Path) -> dict[str, Any]:
     """Scan 会议转录/ and identify transcripts missing Chinese or English minutes."""
     root_path = Path(root).expanduser().resolve()
-    transcripts_dir = root_path / "会议转录"
-    minutes_dir = root_path / "会议纪要"
+    settings = layout(root_path)
+    transcripts_dir = root_path / settings["folders"]["transcripts"]
+    minutes_dir = root_path / settings["folders"]["minutes"]
 
     if not transcripts_dir.is_dir():
         return {
             "root": str(root_path),
-            "transcripts_dir_exists": False,
+            "transcripts_dir_exists": False, "ok": False, "error": "Missing transcripts directory",
             "total_transcripts": 0,
             "missing": [],
         }
@@ -206,8 +216,8 @@ def list_missing_minutes(root: str | Path) -> dict[str, Any]:
         stem = tf.stem
         cn_path = minutes_dir / f"{stem}{CN_MINUTES_SUFFIX}"
         en_path = minutes_dir / f"{stem}{EN_MINUTES_SUFFIX}"
-        missing_cn = not cn_path.is_file()
-        missing_en = not en_path.is_file()
+        missing_cn = settings["output"] != "en" and not cn_path.is_file()
+        missing_en = settings["output"] != "zh" and not en_path.is_file()
         if missing_cn or missing_en:
             missing.append(
                 {
@@ -223,6 +233,7 @@ def list_missing_minutes(root: str | Path) -> dict[str, Any]:
     return {
         "root": str(root_path),
         "transcripts_dir_exists": True,
+        "output": settings["output"],
         "total_transcripts": len(transcript_files),
         "missing_count": len(missing),
         "missing": missing,

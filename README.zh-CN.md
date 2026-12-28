@@ -1,0 +1,81 @@
+[English](README.md) · **简体中文**
+
+<img src="assets/readme/helm.svg" width="100%" alt="Helm 与你的 Agent 协作，将一份会议转录整理成中英文纪要">
+
+# Helm · AI Agent 的个人工作中枢
+
+把会议转录、纪要和变更日志放在同一个本地项目目录，换个 Agent 也能接着工作。Helm 找出缺失的纪要，Agent 起草内容，保存和发送由你决定。
+
+**v1.1.0** · Python 3.10+ · 运行时仅依赖标准库 · [MIT 许可](LICENSE)
+
+## 试一试，找出缺失的双语纪要
+
+在刚下载的仓库根目录运行以下命令。示例会创建一个本地目录和一份空白转录，无需账号、模型或安装依赖。根据你的环境，可将 `python` 换成 `python3` 或 `py -3`。
+
+```bash
+python -m helm.cli init Demo --root ./helm-demo --language en
+python -c "from pathlib import Path; Path('helm-demo/Transcripts/weekly.md').touch(exist_ok=False)"
+python -m helm.cli minutes missing --root ./helm-demo
+```
+
+扫描结果会显示 **`missing_count: 1`**，表示有一场会议需要处理。`missing_cn` 和 `missing_en` 都为真，说明两个版本都缺失。扫描只检查文件名，空白纪要文件也算已存在。
+
+处理真实会议时，把转录内容放进 `weekly.md`。加载[会议纪要技能](skills/helm-meeting-minutes/SKILL.md) 后，可以这样告诉 Agent：
+
+> 根据 helm-demo 里的 weekly.md 起草中英文纪要。保留发言人原名，没明确负责人的地方标注“待确认”。先给我看两份草稿，确认后再保存。
+
+目标文件是 `Minutes/weekly_中文纪要.md` 和 `Minutes/weekly_英文纪要.md`。确认保存后再次扫描，应看到 `missing_count: 0`。
+
+## 设置自己的工作空间
+
+```bash
+python -m helm.cli setup
+python -m helm.cli doctor
+```
+
+按提示选择项目目录、目录语言、纪要语言和 Agent 交互语言。仅在本地使用时，可以跳过所有外部服务。向导最后会生成宿主所需的 MCP 配置。如需同时安装技能，Windows 可用 `pwsh -File ./setup.ps1`，macOS 或 Linux 可用 `bash setup.sh` 代替上面的 Python 初始化命令。已有的同名技能目录会跳过。
+
+如果已安装初始化技能，也可以直接告诉 Agent **“帮我初始化这个项目的 Helm 工作空间，先列出准备做的改动。”**
+
+### 切换项目
+
+```bash
+python -m helm.cli init Atlas --root ~/Work/Atlas --language en --output both --activate
+python -m helm.cli init Orion --root ~/Work/Orion --language zh --output zh --activate
+python -m helm.cli workspace list
+python -m helm.cli workspace use Atlas
+python -m helm.cli minutes missing
+```
+
+`--root` 就是项目目录。加上 `--activate` 会注册该项目，后续命令默认使用它。初始化会保留已有文件。首次初始化还可用 `--folder transcripts=Calls` 等参数自定义目录名。
+
+## 五个常用工作流
+
+| 技能 | 产出 |
+| --- | --- |
+| [初始化](skills/helm-setup/SKILL.md) | 项目目录和可选连接器的检查结果 |
+| [会议纪要](skills/helm-meeting-minutes/SKILL.md) | 适合群聊的中文纪要、英文邮件纪要或两者 |
+| [收件箱整理](skills/helm-inbox-triage/SKILL.md) | 按期限排列的待办，合并重复事项并保留来源 |
+| [工作空间日志](skills/helm-workspace-log/SKILL.md) | 文件整理方案和按时间倒序排列的变更记录 |
+| [会议复盘](skills/helm-meeting-coach/SKILL.md) | 对照原文的沟通建议和练习计划 |
+
+## 离线导航台、日程与桌面提醒（v1.1.0）
+
+```bash
+python -m helm.cli schedule add --date 2026-06-01 --time 15:00 --title "项目周会"
+python -m helm.cli schedule list
+python -m helm.cli portal
+python -m helm.cli remind test
+python -m helm.cli remind install --lead-minutes 15
+```
+
+- `helm portal` 扫描工作区全部非隐藏文件，结合 `~/.helm/schedule.json` 与 `~/.helm/config.json` 中的 `portal.pinned` 生成离线单文件 `工作导航台.html`（暖白/暗色双主题、置顶卡片、分类筛选、即时搜索、一键复制路径）。
+- `helm remind` 通过 Windows 原生 WinRT Toast（含气球回退）在会前弹窗提醒，经由 `~/.helm/reminded.json` 去重，并可用 `schtasks` 注册静默用户级定时任务 `HelmMeetingReminder`。
+
+## 连接 Agent
+
+技能提供工作步骤，CLI 和 11 个标准输入输出模式的 MCP 工具共用本地配置。内置邮箱功能可读取邮件头、发送纯文本邮件。飞书和微信的状态检查不提供聊天记录。
+
+**发送前请核对内容。** 技能要求写入前获得授权，每次发送都需单独确认。SMTP 工具默认只预览，但调用方传入 JSON 布尔值 `confirm: true` 即可发送，请保留宿主的审批机制。向导中手动输入的密码会以明文保存在 JSON 文件中，建议运行时通过 `HELM_EMAIL_PASSWORD` 提供。
+
+[宿主配置、工具与排障指南](docs/guide.zh-CN.md) · [配置示例](templates/config.example.json) · [日程示例](templates/schedule.example.json) · [许可证](LICENSE)
