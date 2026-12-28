@@ -33,3 +33,6 @@ Thumbs.db
 # Local Helm workspace settings and quick start
 .helm-workspace.json
 /helm-demo/
+
+# Rust desktop shell build artifacts
+desktop_shell/target/

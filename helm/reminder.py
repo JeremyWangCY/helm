@@ -22,7 +22,8 @@ from typing import Any, Callable
 from helm.schedule import upcoming_events
 
 DEFAULT_TASK_NAME = "HelmMeetingReminder"
-DEFAULT_AUMID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+DEFAULT_AUMID = "Helm.WorkHub"
+DEFAULT_APP_DISPLAY_NAME = "领航台 · Helm"
 
 
 def get_reminded_path(explicit_path: str | Path | None = None) -> Path:
@@ -87,6 +88,38 @@ def _resolve_toast_logo(logo_path: str | Path | None = None) -> str:
     return ""
 
 
+def _resolve_toast_logo_path(logo_path: str | Path | None = None) -> Path | None:
+    candidate = (
+        Path(logo_path).expanduser().resolve()
+        if logo_path
+        else Path(__file__).resolve().parent.parent / "assets" / "helm-icon.png"
+    )
+    return candidate if candidate.is_file() else None
+
+
+def ensure_windows_aumid(
+    app_id: str = DEFAULT_AUMID,
+    display_name: str = DEFAULT_APP_DISPLAY_NAME,
+    logo_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Register HKCU AppUserModelId so Windows toasts display '领航台 · Helm' instead of PowerShell."""
+    if sys.platform != "win32":
+        return {"ok": False, "error": "Windows registry is only available on Windows."}
+    try:
+        import winreg
+
+        reg_path = rf"Software\Classes\AppUserModelId\{app_id}"
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, reg_path) as key:
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, display_name)
+            winreg.SetValueEx(key, "IconBackgroundColor", 0, winreg.REG_SZ, "0")
+            logo_file = _resolve_toast_logo_path(logo_path)
+            if logo_file:
+                winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, str(logo_file))
+        return {"ok": True, "app_id": app_id, "display_name": display_name, "reg_path": reg_path}
+    except OSError as exc:
+        return {"ok": False, "app_id": app_id, "error": str(exc)}
+
+
 def _build_toast_script(
     title: str,
     message: str,
@@ -147,6 +180,7 @@ def send_windows_toast(
     if sys.platform != "win32":
         return {"ok": False, "error": "Windows toast notifications are only supported on Windows."}
 
+    ensure_windows_aumid(app_id=app_id, logo_path=logo_path)
     logo_uri = _resolve_toast_logo(logo_path)
     script = _build_toast_script(title, message, app_id=app_id, logo_uri=logo_uri)
     encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")

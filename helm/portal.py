@@ -457,6 +457,19 @@ def render_portal_html(
   .icon-btn svg {{ width: 16px; height: 16px; }}
   .page-title {{ margin: 0; font-size: 14px; font-weight: 600; color: var(--text-primary); }}
   .topbar-right {{ display: flex; align-items: center; gap: 8px; }}
+  .shell-win-controls {{
+    display: none; align-items: center; gap: 2px;
+    margin-left: 6px; padding-left: 8px; border-left: 1px solid var(--border);
+  }}
+  .shell-win-controls.visible {{ display: inline-flex; }}
+  .win-btn {{
+    width: 32px; height: 28px; border: 0; border-radius: 6px; background: transparent;
+    color: var(--text-secondary); display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: background 0.12s ease, color 0.12s ease;
+  }}
+  .win-btn:hover {{ background: var(--bg-hover); color: var(--text-primary); }}
+  .win-btn.win-close:hover {{ background: #e81123; color: #ffffff; }}
+  .win-btn svg {{ width: 13px; height: 13px; }}
   .pmo-btn {{
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     height: 30px; padding: 0 11px; border-radius: 8px;
@@ -895,14 +908,27 @@ def render_portal_html(
   </aside>
 
   <div class="main-col">
-    <header class="topbar">
+    <header class="topbar" id="portalTopbar">
       <div class="topbar-left">
         <button class="icon-btn" id="toggleSidebarBtn" type="button" title="收起 / 展开侧边栏">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
         </button>
         <h1 class="page-title truncate" id="pageTitle">首页</h1>
       </div>
-      <div class="topbar-right" id="topbarRight"></div>
+      <div class="topbar-right">
+        <div class="topbar-right" id="topbarRight"></div>
+        <div class="shell-win-controls" id="shellWinControls">
+          <button class="win-btn" type="button" data-win="minimize" title="最小化">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <button class="win-btn" type="button" data-win="maximize" title="最大化 / 还原">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>
+          </button>
+          <button class="win-btn win-close" type="button" data-win="close" title="最小化到系统托盘">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
     </header>
 
     <main class="content" id="mainContent"></main>
@@ -1532,26 +1558,39 @@ function renderCalendarView() {{
   return toolbar + bodyHtml;
 }}
 
-function matchRelatedFiles(ev) {{
+function matchLastMinutes(ev) {{
   const raw = `${{ev.series || ""}} ${{ev.title || ""}}`.toLowerCase();
   const stop = new Set(["例会", "会议", "周会", "会", "meeting", "weekly", "sync", "discussion"]);
   const tokens = raw.split(/[\\s\\-_\\/\\\\()\\[\\]【】·,，、]+/).filter(t => t.length >= 2 && !stop.has(t));
-  // Also strip trailing 例会/会 for Chinese stems (e.g. 线束例会 -> 线束)
   const stems = new Set(tokens);
   tokens.forEach(t => {{
     const s = t.replace(/(例会|周会|会议|会)$/, "");
     if (s.length >= 2) stems.add(s);
   }});
   const keys = Array.from(stems);
-  if (!keys.length) return {{ minutes: [], transcripts: [] }};
+  if (!keys.length) return [];
 
-  const hit = f => {{
+  const matched = PORTAL.files.filter(f => {{
+    if (f.cat !== minutesCat || f.ext !== "DOCX") return false;
     const hay = `${{f.name}} ${{f.sub}} ${{f.rel}}`.toLowerCase();
     return keys.some(k => hay.includes(k));
+  }});
+  if (!matched.length) return [];
+
+  const getDate = f => {{
+    const m = `${{f.sub}} ${{f.name}}`.match(/(20\\d\\d-\\d\\d-\\d\\d)/);
+    return m ? m[1] : f.mtime.slice(0, 10);
   }};
-  const minutes = PORTAL.files.filter(f => f.cat === minutesCat && hit(f)).slice(0, 4);
-  const transcripts = PORTAL.files.filter(f => f.cat === transcriptCat && f.teamsub_session && hit(f)).slice(0, 3);
-  return {{ minutes, transcripts }};
+  const byDate = new Map();
+  matched.forEach(f => {{
+    const d = getDate(f);
+    if (!byDate.has(d)) byDate.set(d, []);
+    byDate.get(d).push(f);
+  }});
+  const datesDesc = Array.from(byDate.keys()).sort((a, b) => b.localeCompare(a));
+  const earlier = datesDesc.find(d => d < ev.date);
+  const chosenDate = earlier || datesDesc[0];
+  return (byDate.get(chosenDate) || []).slice(0, 2);
 }}
 
 function openBriefModal(ev) {{
@@ -1600,25 +1639,15 @@ function openBriefModal(ev) {{
     ? `<div><div class="modal-sec-title">会前备注</div><div style="font-size:12.5px;color:var(--text-secondary)">${{esc(ev.notes)}}</div></div>`
     : "";
 
-  const rel = matchRelatedFiles(ev);
-  const relRows = [
-    ...rel.transcripts.map(f => `
-      <div class="rel-row">
-        <a class="file-link truncate" href="${{f.href}}" target="_blank">${{esc(f.name)}}</a>
-        <span class="actions">
-          <a class="copy-btn teamsub-btn" href="teamsub://open?session=${{encodeURIComponent(f.teamsub_session)}}">TeamsSub</a>
-        </span>
-      </div>
-    `),
-    ...rel.minutes.map(f => `
-      <div class="rel-row">
-        <a class="file-link truncate" href="${{f.href}}" target="_blank">${{esc(f.name)}}</a>
-        <span class="ext ext-${{esc(f.ext)}}">${{esc(f.ext)}}</span>
-      </div>
-    `),
-  ];
+  const lastMinutes = matchLastMinutes(ev);
+  const relRows = lastMinutes.map(f => `
+    <div class="rel-row">
+      <a class="file-link truncate" href="${{f.href}}" target="_blank">${{esc(f.name)}}</a>
+      <span class="ext ext-${{esc(f.ext)}}">${{esc(f.ext)}}</span>
+    </div>
+  `);
   const relHtml = relRows.length
-    ? `<div><div class="modal-sec-title">关联历史纪要与 TeamsSub</div><div class="rel-list">${{relRows.join("")}}</div></div>`
+    ? `<div><div class="modal-sec-title">上次例会纪要</div><div class="rel-list">${{relRows.join("")}}</div></div>`
     : "";
 
   const card = document.getElementById("briefModalCard");
@@ -1861,6 +1890,33 @@ document.getElementById("themeBtn").addEventListener("click", () => {{
 document.getElementById("toggleSidebarBtn").addEventListener("click", () => {{
   document.getElementById("sidebar").classList.toggle("collapsed");
 }});
+
+// Native WebView2 Desktop Shell integration (only active inside Helm Desktop Shell)
+if (window.__HELM_SHELL__ || (window.ipc && typeof window.ipc.postMessage === "function")) {{
+  const winCtrls = document.getElementById("shellWinControls");
+  if (winCtrls) winCtrls.classList.add("visible");
+  const postWin = msg => {{
+    try {{
+      if (window.ipc && typeof window.ipc.postMessage === "function") window.ipc.postMessage(msg);
+      else if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(msg);
+    }} catch {{}}
+  }};
+  winCtrls?.addEventListener("click", e => {{
+    const btn = e.target.closest("button[data-win]");
+    if (!btn) return;
+    postWin(`win:${{btn.dataset.win}}`);
+  }});
+  const topbar = document.getElementById("portalTopbar");
+  topbar?.addEventListener("mousedown", e => {{
+    if (e.button !== 0) return;
+    if (e.target.closest("button, a, input, select, textarea")) return;
+    postWin("win:drag");
+  }});
+  topbar?.addEventListener("dblclick", e => {{
+    if (e.target.closest("button, a, input, select, textarea")) return;
+    postWin("win:maximize");
+  }});
+}}
 
 renderAll();
 </script>

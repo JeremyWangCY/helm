@@ -6,7 +6,7 @@
 
 Keep transcripts, minutes and change logs in one local project folder. Switch agents and pick up the same files. Helm finds gaps, your agent drafts the missing minutes, and you decide what gets saved or sent.
 
-**v1.4.1** · Python 3.10+ · Standard library runtime · [MIT](LICENSE)
+**v1.5.0** · Python 3.10+ · Standard library runtime · [MIT](LICENSE)
 
 ## Find a missing pair of minutes
 
@@ -59,7 +59,7 @@ python -m helm.cli minutes missing
 | [Workspace log](skills/helm-workspace-log/SKILL.md) | A file plan and a newest-first change log |
 | [Meeting coach](skills/helm-meeting-coach/SKILL.md) | Feedback tied to transcript excerpts and a practice plan |
 
-## Offline portal, calendar, people map, daily report & reminders (v1.4.1)
+## Offline portal, native desktop shell, calendar, people map & reminders (v1.5.0)
 
 ```bash
 python -m helm.cli schedule add --date 2026-06-01 --time 15:00 --title "Weekly Sync"
@@ -73,6 +73,7 @@ python -m helm.cli skill install
 ```
 
 - `helm portal` generates a single-file offline HTML workspace index (`工作导航台.html`) with light/dark theme, pinned cards (`portal.pinned` in `~/.helm/config.json`), schedule bar, category tabs, instant search (`Ctrl+K`), and copy-path buttons.
+- **Lightweight Native Desktop Shell (`desktop_shell/`)**: ~1 MB zero-backend Rust WebView2 borderless shell with native drag/minimize/maximize/tray-close controls (`— □ ×`), system tray menu, and native OS handling for `teamsub://` and local `.docx`/`.xlsx`/`.pdf` links.
 - **Structured Daily Report Template**: AI fills a clean JSON payload (see [Example daily report](templates/daily-report.example.json)) and calls `helm report build` or `helm_build_daily_report` to render a standard offline light/dark HTML report (`<date>_工作日报.html` + `.json`) with zero hand-coded HTML.
 - **Calendar & Pre-Meeting Briefing**: Supports hybrid recurring rules + single-day overrides (`~/.helm/schedule.json`). Renders a Feishu-style weekly timeline and monthly grid in the portal with read-only pre-meeting briefing modals (how to address attendees, agenda/topics, Teams meeting ID/passcode, and auto-linked historical minutes + TeamsSub deep-links).
 - **Project Switcher**: Top-left workspace card switches across configured `projects` in `~/.helm/config.json` with main/archived badges.

@@ -16,7 +16,13 @@ from helm.connectors.email_imap import email_send, email_status
 from helm.daily_report import build_daily_report
 from helm.people import list_people, load_people, save_people
 from helm.portal import build_portal
-from helm.reminder import _build_toast_script, check_and_notify, send_test_notification
+from helm.reminder import (
+    DEFAULT_AUMID,
+    _build_toast_script,
+    check_and_notify,
+    ensure_windows_aumid,
+    send_test_notification,
+)
 from helm.schedule import add_event, expand_schedule, load_schedule, save_schedule_data, upcoming_events, upsert_event
 from helm.skills import discover_skill_targets, install_skills, render_skill_guide
 from helm.workspace import STANDARD_DIRS, append_changelog, init_project, list_missing_minutes
@@ -255,7 +261,7 @@ class TestMcpServerStdio(unittest.TestCase):
 
             # 6: doctor
             doc_payload = json.loads(responses[5]["result"]["content"][0]["text"])
-            self.assertEqual(doc_payload["version"], "1.4.1")
+            self.assertEqual(doc_payload["version"], "1.5.0")
             self.assertTrue(doc_payload["workspace"]["exists"])
 
 
@@ -389,6 +395,8 @@ class TestPortal(unittest.TestCase):
             self.assertIn('rel="icon" type="image/svg+xml"', html_text)
             self.assertIn('class="brand-logo"', html_text)
             self.assertIn("projectSwitcherBtn", html_text)
+            self.assertIn("shellWinControls", html_text)
+            self.assertIn("__HELM_SHELL__", html_text)
             self.assertIn("renderCalendarView", html_text)
             self.assertIn("openBriefModal", html_text)
             self.assertIn("#3D6CE0", html_text)
@@ -474,12 +482,17 @@ class TestReminder(unittest.TestCase):
             self.assertTrue(t_res["ok"])
             self.assertEqual(len(sent), 2)
 
-            # Toast script includes appLogoOverride when logo_uri is provided
+            # Toast script uses custom Helm.WorkHub AUMID and includes appLogoOverride when logo_uri is provided
+            self.assertEqual(DEFAULT_AUMID, "Helm.WorkHub")
             with_logo = _build_toast_script("Title", "Body", logo_uri="file:///C:/helm-icon.png")
+            self.assertIn("Helm.WorkHub", with_logo)
             self.assertIn("appLogoOverride", with_logo)
             self.assertIn("file:///C:/helm-icon.png", with_logo)
             without_logo = _build_toast_script("Title", "Body", logo_uri="")
             self.assertIn("$logoUri = ''", without_logo)
+            if sys.platform == "win32":
+                aumid_res = ensure_windows_aumid()
+                self.assertTrue(aumid_res["ok"])
 
 
 class TestSkills(unittest.TestCase):
