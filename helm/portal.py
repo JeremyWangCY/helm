@@ -1908,12 +1908,14 @@ if (window.__HELM_SHELL__ || (window.ipc && typeof window.ipc.postMessage === "f
   }});
   const topbar = document.getElementById("portalTopbar");
   topbar?.addEventListener("mousedown", e => {{
-    if (e.button !== 0) return;
-    if (e.target.closest("button, a, input, select, textarea")) return;
+    if (e.button !== 0 || e.detail > 1) return;
+    if (e.target.closest("button, a, input, select, textarea, #projectPopover")) return;
+    e.preventDefault();
     postWin("win:drag");
   }});
   topbar?.addEventListener("dblclick", e => {{
-    if (e.target.closest("button, a, input, select, textarea")) return;
+    if (e.target.closest("button, a, input, select, textarea, #projectPopover")) return;
+    e.preventDefault();
     postWin("win:maximize");
   }});
 }}

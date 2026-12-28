@@ -261,7 +261,7 @@ class TestMcpServerStdio(unittest.TestCase):
 
             # 6: doctor
             doc_payload = json.loads(responses[5]["result"]["content"][0]["text"])
-            self.assertEqual(doc_payload["version"], "1.5.0")
+            self.assertEqual(doc_payload["version"], "1.5.1")
             self.assertTrue(doc_payload["workspace"]["exists"])
 
 

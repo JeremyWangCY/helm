@@ -10,10 +10,12 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon as WindowIcon, WindowBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon as TrayIconImg, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use wry::http::{header::CONTENT_TYPE, Response, StatusCode};
 use wry::WebViewBuilder;
 
 const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 const DEFAULT_PORTAL_FILENAME: &str = "工作导航台.html";
+const PORTAL_ENTRY_URL: &str = "http://helm.localhost/index.html";
 
 #[derive(Debug)]
 enum UserEvent {
@@ -70,31 +72,80 @@ fn resolve_portal_html_path() -> Option<PathBuf> {
     Some(PathBuf::from(root).join(filename))
 }
 
-fn path_to_file_url(path: &Path) -> String {
-    let norm = path.to_string_lossy().replace('\\', "/");
-    let stripped = norm.strip_prefix("//?/").unwrap_or(&norm);
-    let mut out = String::from("file:///");
-    for ch in stripped.chars() {
-        match ch {
-            ' ' => out.push_str("%20"),
-            '#' => out.push_str("%23"),
-            '?' => out.push_str("%3F"),
-            '%' => out.push_str("%25"),
-            '[' => out.push_str("%5B"),
-            ']' => out.push_str("%5D"),
-            _ => out.push(ch),
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = &input[i + 1..i + 3];
+            if let Ok(val) = u8::from_str_radix(hex, 16) {
+                out.push(val);
+                i += 3;
+                continue;
+            }
         }
+        out.push(bytes[i]);
+        i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
-fn is_inline_html_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    if !lower.starts_with("file://") {
-        return false;
+fn guess_mime(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html") | Some("htm") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js") | Some("mjs") => "application/javascript; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("md") | Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
     }
-    let base = lower.split(['?', '#']).next().unwrap_or(&lower);
-    base.ends_with(".html") || base.ends_with(".htm")
+}
+
+fn resolve_custom_url_to_local_path(url: &str, portal_file: &Path) -> Option<PathBuf> {
+    let stripped = url
+        .strip_prefix("http://helm.localhost/")
+        .or_else(|| url.strip_prefix("https://helm.localhost/"))
+        .or_else(|| url.strip_prefix("helm://localhost/"))?;
+    let clean_rel = stripped.split(['?', '#']).next().unwrap_or("");
+    if clean_rel.is_empty() || clean_rel == "index.html" {
+        return Some(portal_file.to_path_buf());
+    }
+    let decoded = percent_decode(clean_rel);
+    let root = portal_file.parent()?;
+    let mut candidate = root.to_path_buf();
+    for seg in decoded.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            continue;
+        }
+        candidate.push(seg);
+    }
+    Some(candidate)
+}
+
+fn is_inline_viewable_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    if lower == "about:blank" || lower.starts_with("data:") {
+        return true;
+    }
+    if lower.starts_with("http://helm.localhost/")
+        || lower.starts_with("https://helm.localhost/")
+        || lower.starts_with("helm://localhost/")
+    {
+        let base = lower.split(['?', '#']).next().unwrap_or(&lower);
+        return base.ends_with(".html") || base.ends_with(".htm") || base.ends_with('/');
+    }
+    false
 }
 
 fn open_with_system(target: &str) {
@@ -146,13 +197,29 @@ code{{background:#F2F5FA;padding:2px 6px;border-radius:5px;font-family:Consolas,
     )
 }
 
+#[cfg(windows)]
+fn start_async_window_drag(window: &tao::window::Window) {
+    use tao::platform::windows::WindowExtWindows;
+    extern "system" {
+        fn ReleaseCapture() -> i32;
+        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    const WM_SYSCOMMAND: u32 = 0x0112;
+    const SC_MOVE_CAPTION: usize = 0xF012;
+    let hwnd = window.hwnd();
+    unsafe {
+        ReleaseCapture();
+        PostMessageW(hwnd, WM_SYSCOMMAND, SC_MOVE_CAPTION, 0);
+    }
+}
+
+#[cfg(not(windows))]
+fn start_async_window_drag(window: &tao::window::Window) {
+    let _ = window.drag_window();
+}
+
 fn main() -> wry::Result<()> {
     let portal_path = resolve_portal_html_path();
-    let initial_url = portal_path
-        .as_deref()
-        .filter(|p| p.is_file())
-        .map(path_to_file_url);
-
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
@@ -237,18 +304,70 @@ fn main() -> wry::Result<()> {
     let proxy_nav = proxy.clone();
     let proxy_new = proxy.clone();
 
-    let mut wvb = WebViewBuilder::new()
+    let nav_portal = portal_path.clone();
+    let new_portal = portal_path.clone();
+
+    let main_webview = WebViewBuilder::new()
         .with_background_color((248, 249, 252, 255))
+        .with_custom_protocol("helm".into(), move |_webview_id, request| {
+            let req_path = request.uri().path();
+            let current_portal = resolve_portal_html_path();
+            let Some(portal_file) = current_portal else {
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, "text/html; charset=utf-8")
+                    .body(fallback_missing_html(None).into_bytes().into())
+                    .unwrap();
+            };
+
+            let target = if req_path == "/" || req_path == "/index.html" {
+                portal_file.clone()
+            } else {
+                let decoded = percent_decode(req_path.trim_start_matches('/'));
+                let mut p = portal_file.parent().unwrap_or(Path::new(".")).to_path_buf();
+                for seg in decoded.split('/') {
+                    if seg.is_empty() || seg == "." || seg == ".." {
+                        continue;
+                    }
+                    p.push(seg);
+                }
+                p
+            };
+
+            match std::fs::read(&target) {
+                Ok(bytes) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, guess_mime(&target))
+                    .body(bytes.into())
+                    .unwrap(),
+                Err(_) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, "text/html; charset=utf-8")
+                    .body(fallback_missing_html(Some(&target)).into_bytes().into())
+                    .unwrap(),
+            }
+        })
+        .with_url(PORTAL_ENTRY_URL)
         .with_initialization_script("window.__HELM_SHELL__ = true;")
         .with_navigation_handler(move |url| {
-            if is_inline_html_url(&url) || url == "about:blank" || url.starts_with("data:") {
+            if is_inline_viewable_url(&url) {
                 return true;
             }
-            let _ = proxy_nav.send_event(UserEvent::OpenExternal(url));
+            let resolved = nav_portal
+                .as_deref()
+                .and_then(|pf| resolve_custom_url_to_local_path(&url, pf))
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or(url);
+            let _ = proxy_nav.send_event(UserEvent::OpenExternal(resolved));
             false
         })
         .with_new_window_req_handler(move |url| {
-            let _ = proxy_new.send_event(UserEvent::OpenExternal(url));
+            let resolved = new_portal
+                .as_deref()
+                .and_then(|pf| resolve_custom_url_to_local_path(&url, pf))
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or(url);
+            let _ = proxy_new.send_event(UserEvent::OpenExternal(resolved));
             false
         })
         .with_ipc_handler(move |req| {
@@ -266,21 +385,14 @@ fn main() -> wry::Result<()> {
             } else if let Some(ext) = body.strip_prefix("open:external:") {
                 let _ = proxy_ipc.send_event(UserEvent::OpenExternal(ext.trim().to_string()));
             }
-        });
-
-    wvb = if let Some(ref url) = initial_url {
-        wvb.with_url(url)
-    } else {
-        wvb.with_html(fallback_missing_html(portal_path.as_deref()))
-    };
-
-    let main_webview = wvb.build(&main_window)?;
+        })
+        .build(&main_window)?;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::UserEvent(UserEvent::DragWindow) => {
-                let _ = main_window.drag_window();
+                start_async_window_drag(&main_window);
             }
             Event::UserEvent(UserEvent::MinimizeWindow) => {
                 main_window.set_minimized(true);
@@ -297,15 +409,9 @@ fn main() -> wry::Result<()> {
                 main_window.set_focus();
             }
             Event::UserEvent(UserEvent::ReloadPortal) => {
-                if let Some(p) = resolve_portal_html_path() {
-                    if p.is_file() {
-                        let _ = main_webview.load_url(&path_to_file_url(&p));
-                        main_window.set_visible(true);
-                        main_window.set_focus();
-                        return;
-                    }
-                }
-                let _ = main_webview.evaluate_script("window.location.reload();");
+                let _ = main_webview.load_url(PORTAL_ENTRY_URL);
+                main_window.set_visible(true);
+                main_window.set_focus();
             }
             Event::UserEvent(UserEvent::OpenExternal(url)) => {
                 open_with_system(&url);
