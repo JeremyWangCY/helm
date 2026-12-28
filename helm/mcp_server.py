@@ -19,6 +19,7 @@ from helm.cli import run_doctor
 from helm.config import list_projects, load_config
 from helm.connectors.email_imap import email_list_inbox, email_send, email_status
 from helm.connectors.feishu import feishu_status
+from helm.daily_report import build_daily_report
 from helm.people import list_people
 from helm.portal import build_portal
 from helm.schedule import add_event, expand_schedule, load_schedule, upcoming_events, upsert_event
@@ -246,6 +247,25 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "helm_build_daily_report",
+        "description": "Render a standard offline HTML daily work report (<date>_工作日报.html + .json) from a structured JSON payload.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "payload": {
+                    "type": "object",
+                    "description": "Structured daily report data (date, headline, performance, channels, project_progress, tomorrow_tasks, tomorrow_meetings, outputs).",
+                },
+                "output_dir": {
+                    "type": "string",
+                    "description": "Optional output directory override; defaults to <workspace>/汇报材料/日报.",
+                },
+            },
+            "required": ["payload"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -347,6 +367,12 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]
     if name == "helm_project_list":
         projs = list_projects(cfg)
         return {"ok": True, "count": len(projs), "projects": projs}
+
+    if name == "helm_build_daily_report":
+        return build_daily_report(
+            args["payload"],
+            output_dir=args.get("output_dir") or None,
+        )
 
     raise KeyError(f"Unknown tool: {name}")
 

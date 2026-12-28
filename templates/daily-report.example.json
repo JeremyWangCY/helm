@@ -1,0 +1,96 @@
+{
+  "date": "2026-06-01",
+  "headline": "Completed weekly architecture sync, closed 2 schematic blockers, and aligned Q2 vendor timeline.",
+  "performance": {
+    "highlights": [
+      "Clarified interface freeze criteria concisely during the weekly sync.",
+      "Proactively captured open owners and deadlines before closing the call."
+    ],
+    "mistakes": [
+      {
+        "dir": "en2zh",
+        "src": "freeze the baseline before tooling release",
+        "bad": "在工具发布前冻结基础线",
+        "ans": "在模具/工装释放前冻结基线",
+        "note": "Use 模具/工装释放 for tooling release in hardware engineering."
+      },
+      {
+        "dir": "zh2en",
+        "src": "请在本周五前把报价差异表发给我们",
+        "bad": "Please give us price different table before Friday",
+        "ans": "Please share the cost-delta sheet by this Friday",
+        "note": "Concise PMO phrasing for commercial review."
+      }
+    ]
+  },
+  "channels": [
+    {
+      "name": "微信",
+      "status": "ok",
+      "note": "Scanned 3 project groups",
+      "items": [
+        "Confirmed updated schematic package uploaded to shared folder."
+      ]
+    },
+    {
+      "name": "公司邮箱",
+      "status": "ok",
+      "note": "Checked latest 20 headers",
+      "items": [
+        "Received supplier review feedback on DFMEA v02."
+      ]
+    },
+    {
+      "name": "Teams",
+      "status": "ok",
+      "note": "Read-only check completed",
+      "items": [
+        "Client CE requested updated test schedule before Thursday."
+      ]
+    },
+    {
+      "name": "飞书",
+      "status": "skipped",
+      "note": "Auth token expired; skipped read-only scan",
+      "items": []
+    }
+  ],
+  "project_progress": [
+    {
+      "module": "Systems & Schematic",
+      "status": "正常推进",
+      "detail": "Baseline v1.2 reviewed; remaining 2 fuse ratings to be confirmed tomorrow."
+    },
+    {
+      "module": "Harness & Tooling",
+      "status": "关注风险",
+      "detail": "Connector lead time still 2 weeks behind target; awaiting supplier delta quote."
+    }
+  ],
+  "tomorrow_tasks": [
+    {
+      "priority": "P0",
+      "title": "Confirm final fuse rating report with Systems Lead",
+      "owner": "Casey",
+      "due": "10:00"
+    },
+    {
+      "priority": "P1",
+      "title": "Follow up on supplier cost-delta breakdown",
+      "owner": "Jordan",
+      "due": "16:00"
+    }
+  ],
+  "tomorrow_meetings": [
+    {
+      "time": "15:00",
+      "title": "Architecture Review",
+      "call_as": "Alex / Jordan",
+      "focus": "Align interface baseline and close open DFMEA comments"
+    }
+  ],
+  "outputs": [
+    "Minutes/Weekly_Sync_2026-06-01_中文纪要.docx",
+    "Minutes/Weekly_Sync_2026-06-01_英文纪要.docx"
+  ]
+}

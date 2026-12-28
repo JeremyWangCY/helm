@@ -13,6 +13,7 @@ import unittest
 
 from helm.config import list_projects, load_config, redact_config, save_config
 from helm.connectors.email_imap import email_send, email_status
+from helm.daily_report import build_daily_report
 from helm.people import list_people, load_people, save_people
 from helm.portal import build_portal
 from helm.reminder import _build_toast_script, check_and_notify, send_test_notification
@@ -235,6 +236,7 @@ class TestMcpServerStdio(unittest.TestCase):
                 "helm_schedule_upsert",
                 "helm_people_list",
                 "helm_project_list",
+                "helm_build_daily_report",
             }
             self.assertEqual(tool_names, expected)
 
@@ -253,7 +255,7 @@ class TestMcpServerStdio(unittest.TestCase):
 
             # 6: doctor
             doc_payload = json.loads(responses[5]["result"]["content"][0]["text"])
-            self.assertEqual(doc_payload["version"], "1.4.0")
+            self.assertEqual(doc_payload["version"], "1.4.1")
             self.assertTrue(doc_payload["workspace"]["exists"])
 
 
@@ -594,6 +596,33 @@ class TestPeople(unittest.TestCase):
                     os.environ.pop("HELM_PEOPLE", None)
                 else:
                     os.environ["HELM_PEOPLE"] = old_env
+
+
+class TestDailyReport(unittest.TestCase):
+    def test_build_daily_report_renders_html_and_json(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        example_path = repo_root / "templates" / "daily-report.example.json"
+        payload = json.loads(example_path.read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "daily"
+            res = build_daily_report(payload, output_dir=out_dir)
+            self.assertTrue(res["ok"])
+            html_path = Path(res["html"])
+            json_path = Path(res["json"])
+            self.assertTrue(html_path.is_file())
+            self.assertTrue(json_path.is_file())
+            self.assertEqual(html_path.name, "2026-06-01_工作日报.html")
+            self.assertEqual(json_path.name, "2026-06-01_工作日报.json")
+
+            html_text = html_path.read_text(encoding="utf-8")
+            self.assertIn("2026-06-01 工作日报", html_text)
+            self.assertIn('class="brand-logo"', html_text)
+            self.assertIn("#3D6CE0", html_text)
+            self.assertIn("#5B8DEF", html_text)
+            self.assertIn("Systems &amp; Schematic", html_text)
+            self.assertIn("Confirm final fuse rating report", html_text)
+            self.assertIn("已跳过", html_text)
 
 
 if __name__ == "__main__":

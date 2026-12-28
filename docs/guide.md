@@ -58,6 +58,7 @@ Local tests exercise the stdio handshake and tool calls. Host examples are unver
 | `helm_people_list` | List hierarchical project people/contacts from `~/.helm/people.json`. |
 | `helm_schedule_upsert` | Upsert a single-day meeting event or recurring-day briefing override. |
 | `helm_project_list` | List configured projects from `~/.helm/config.json`. |
+| `helm_build_daily_report` | Render a standard offline HTML daily work report from structured JSON. |
 
 ## Diagnostics and privacy
 

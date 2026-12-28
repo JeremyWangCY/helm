@@ -58,6 +58,7 @@ claude mcp add helm -- python /absolute/path/to/helm/helm/mcp_server.py
 | `helm_people_list` | 查询 `~/.helm/people.json` 中的分层人员图谱。 |
 | `helm_schedule_upsert` | 写入或更新单次会议或某天周期例会的会前简报覆盖。 |
 | `helm_project_list` | 列出 `~/.helm/config.json` 中的项目清单。 |
+| `helm_build_daily_report` | 基于结构化 JSON 一键渲染标准离线 HTML 工作日报（数据与视图分离）。 |
 
 ## 诊断与隐私
 

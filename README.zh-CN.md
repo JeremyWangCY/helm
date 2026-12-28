@@ -6,7 +6,7 @@
 
 把会议转录、纪要和变更日志放在同一个本地项目目录，换个 Agent 也能接着工作。Helm 找出缺失的纪要，Agent 起草内容，保存和发送由你决定。
 
-**v1.4.0** · Python 3.10+ · 运行时仅依赖标准库 · [MIT 许可](LICENSE)
+**v1.4.1** · Python 3.10+ · 运行时仅依赖标准库 · [MIT 许可](LICENSE)
 
 ## 试一试，找出缺失的双语纪要
 
@@ -59,7 +59,7 @@ python -m helm.cli minutes missing
 | [工作空间日志](skills/helm-workspace-log/SKILL.md) | 文件整理方案和按时间倒序排列的变更记录 |
 | [会议复盘](skills/helm-meeting-coach/SKILL.md) | 对照原文的沟通建议和练习计划 |
 
-## 离线导航台、日历简报、人员图谱、提醒与 TeamsSub 联动（v1.4.0）
+## 离线导航台、日历简报、日报模板、人员图谱与提醒（v1.4.1）
 
 ```bash
 python -m helm.cli schedule add --date 2026-06-01 --time 15:00 --title "项目周会"
@@ -73,6 +73,7 @@ python -m helm.cli skill install
 ```
 
 - `helm portal` 扫描工作区全部非隐藏文件，结合 `~/.helm/schedule.json` 与 `~/.helm/config.json` 中的 `portal.pinned` 生成离线单文件 `工作导航台.html`（双栏 App 布局、明暗双主题、置顶卡片、`Ctrl+K` 即时搜索、一键复制路径）。
+- **固定网页日报模板（数据与视图分离）**：AI 只需填写结构化 JSON（参考[日报示例](templates/daily-report.example.json)），调用 `helm report build` 或 `helm_build_daily_report` 一键渲染标准明暗双主题 HTML 日报（`<date>_工作日报.html` + 同源 `.json`），无需手拼 HTML。
 - **日历与会前简报**：支持周期例会规则 + 单日专属覆盖（`~/.helm/schedule.json`）；导航台内置仿飞书周视图时间轴与月视图，点击任意会议弹出只读「会前简报」卡片（怎么称呼、预计议题、会议号一键复制、自动关联历史纪要与 TeamsSub 跳转）。
 - **左上角项目切换器**：支持在 `~/.helm/config.json` 的 `projects` 之间一键切换（标识主项目 / 留档）。
 - **人员图谱（自上而下层级流）**：在 `~/.helm/people.json` 维护多阵营与 `L1 → L2 → L3` 分层联系人（参考[人员图谱示例](templates/people.example.json)），导航台左侧栏自动出现原生「人员图谱」视图并支持 `Ctrl+K` 搜人。
@@ -81,7 +82,7 @@ python -m helm.cli skill install
 
 ## 连接 Agent
 
-技能提供工作步骤，CLI 和 14 个标准输入输出模式的 MCP 工具共用本地配置。内置邮箱功能可读取邮件头、发送纯文本邮件。飞书和微信的状态检查不提供聊天记录。
+技能提供工作步骤，CLI 和 15 个标准输入输出模式的 MCP 工具共用本地配置。内置邮箱功能可读取邮件头、发送纯文本邮件。飞书和微信的状态检查不提供聊天记录。
 
 **发送前请核对内容。** 技能要求写入前获得授权，每次发送都需单独确认。SMTP 工具默认只预览，但调用方传入 JSON 布尔值 `confirm: true` 即可发送，请保留宿主的审批机制。向导中手动输入的密码会以明文保存在 JSON 文件中，建议运行时通过 `HELM_EMAIL_PASSWORD` 提供。
 
