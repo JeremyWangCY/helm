@@ -8,6 +8,7 @@ import html
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any
 from urllib.parse import quote
 
@@ -17,6 +18,7 @@ from helm.schedule import load_schedule
 DEFAULT_PORTAL_FILENAME = "工作导航台.html"
 ROOT_CATEGORY = "根目录"
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+TEAMSUB_SOURCE_RE = re.compile(r"^##\s*(?:来源|Source)[：:]\s*([^\s]+?)(?:\.sqlite3)?\s*$")
 
 FALLBACK_ICON_SVG = (
     '<svg viewBox="0 0 128 128" width="128" height="128" xmlns="http://www.w3.org/2000/svg">'
@@ -45,6 +47,22 @@ def _load_icon_svg() -> str:
     return FALLBACK_ICON_SVG
 
 
+def _extract_teamsub_session(fpath: Path) -> str:
+    """Inspect the first 15 lines of a Markdown file for a TeamsSub session header."""
+    try:
+        with fpath.open("r", encoding="utf-8", errors="ignore") as handle:
+            for _ in range(15):
+                line = handle.readline()
+                if not line:
+                    break
+                match = TEAMSUB_SOURCE_RE.match(line.strip())
+                if match:
+                    return match.group(1)
+    except OSError:
+        return ""
+    return ""
+
+
 def scan_workspace_files(root: Path, exclude_names: set[str] | None = None) -> list[dict[str, Any]]:
     """Recursively scan non-hidden files under workspace root."""
     excluded = exclude_names or set()
@@ -67,6 +85,7 @@ def scan_workspace_files(root: Path, exclude_names: set[str] | None = None) -> l
             mtime = dt.datetime.fromtimestamp(stat.st_mtime)
             ext = fpath.suffix.lstrip(".").upper() or "FILE"
             href = "/".join(quote(p) for p in parts)
+            teamsub_session = _extract_teamsub_session(fpath) if ext == "MD" else ""
             items.append(
                 {
                     "name": fname,
@@ -79,6 +98,7 @@ def scan_workspace_files(root: Path, exclude_names: set[str] | None = None) -> l
                     "mtime": mtime.strftime("%Y-%m-%d %H:%M"),
                     "mtime_ts": stat.st_mtime,
                     "size_kb": round(stat.st_size / 1024, 1),
+                    "teamsub_session": teamsub_session,
                 }
             )
     items.sort(key=lambda x: (-x["mtime_ts"], x["rel"]))
@@ -362,11 +382,17 @@ def render_portal_html(
   .ext-PDF {{ background: var(--err-bg); color: var(--err-fg); }}
   .ext-PPTX {{ background: var(--warn-bg); color: var(--warn-fg); }}
   .mono {{ font-family: var(--font-mono); font-size: 12px; color: var(--text-muted); white-space: nowrap; }}
+  .actions {{ display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }}
   .copy-btn {{
+    display: inline-flex; align-items: center; text-decoration: none;
     border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-secondary);
     border-radius: 6px; padding: 3px 8px; font-size: 11.5px; cursor: pointer;
   }}
   .copy-btn:hover {{ border-color: var(--accent); color: var(--accent-text); }}
+  .teamsub-btn {{
+    border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 600;
+  }}
+  .teamsub-btn:hover {{ background: var(--accent); color: #FFFFFF; }}
   .empty {{ text-align: center; padding: 32px; color: var(--text-muted); }}
 </style>
 </head>
@@ -395,10 +421,10 @@ def render_portal_html(
       <thead>
         <tr>
           <th style="width:12%">分类</th>
-          <th style="width:52%">文件与目录</th>
+          <th style="width:48%">文件与目录</th>
           <th style="width:8%">类型</th>
           <th style="width:16%">更新时间</th>
-          <th style="width:12%">操作</th>
+          <th style="width:16%">操作</th>
         </tr>
       </thead>
       <tbody id="tbody"></tbody>
@@ -471,7 +497,12 @@ function renderTable() {{
       </td>
       <td><span class="ext ext-${{esc(f.ext)}}">${{esc(f.ext)}}</span></td>
       <td class="mono">${{esc(f.mtime)}}</td>
-      <td><button class="copy-btn" data-path="${{esc(f.abs)}}">复制路径</button></td>
+      <td>
+        <span class="actions">
+          ${{f.teamsub_session ? `<a class="copy-btn teamsub-btn" href="teamsub://open?session=${{encodeURIComponent(f.teamsub_session)}}">TeamsSub</a>` : ""}}
+          <button class="copy-btn" data-path="${{esc(f.abs)}}">复制路径</button>
+        </span>
+      </td>
     </tr>
   `).join("");
 }}
@@ -559,4 +590,5 @@ def build_portal(
         "file_count": len(items),
         "pinned_count": len(pinned),
         "schedule_count": len(schedule_events),
+        "teamsub_count": sum(1 for it in items if it.get("teamsub_session")),
     }

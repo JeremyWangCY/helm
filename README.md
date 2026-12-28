@@ -6,7 +6,7 @@
 
 Keep transcripts, minutes and change logs in one local project folder. Switch agents and pick up the same files. Helm finds gaps, your agent drafts the missing minutes, and you decide what gets saved or sent.
 
-**v1.1.0** · Python 3.10+ · Standard library runtime · [MIT](LICENSE)
+**v1.2.0** · Python 3.10+ · Standard library runtime · [MIT](LICENSE)
 
 ## Find a missing pair of minutes
 
@@ -59,7 +59,7 @@ python -m helm.cli minutes missing
 | [Workspace log](skills/helm-workspace-log/SKILL.md) | A file plan and a newest-first change log |
 | [Meeting coach](skills/helm-meeting-coach/SKILL.md) | Feedback tied to transcript excerpts and a practice plan |
 
-## Offline portal, schedule & reminders (v1.1.0)
+## Offline portal, schedule, reminders & TeamsSub link (v1.2.0)
 
 ```bash
 python -m helm.cli schedule add --date 2026-06-01 --time 15:00 --title "Weekly Sync"
@@ -72,6 +72,7 @@ python -m helm.cli skill install
 ```
 
 - `helm portal` generates a single-file offline HTML workspace index (`工作导航台.html`) with light/dark theme, pinned cards (`portal.pinned` in `~/.helm/config.json`), schedule bar, category tabs, instant search, and copy-path buttons.
+- **TeamsSub deep-link**: Markdown transcripts whose header includes `## 来源：<session>.sqlite3` (or `## Source: <session>.sqlite3`) automatically render a `TeamsSub` button (`teamsub://open?session=<session>`) to jump straight into the corresponding meeting detail view in TeamsSub.
 - `helm remind` sends native Windows toast notifications (WinRT with balloon fallback), deduplicated via `~/.helm/reminded.json`, and registers a silent user-level `HelmMeetingReminder` task via `schtasks`.
 
 ## Connect an agent

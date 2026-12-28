@@ -249,7 +249,7 @@ class TestMcpServerStdio(unittest.TestCase):
 
             # 6: doctor
             doc_payload = json.loads(responses[5]["result"]["content"][0]["text"])
-            self.assertEqual(doc_payload["version"], "1.1.0")
+            self.assertEqual(doc_payload["version"], "1.2.0")
             self.assertTrue(doc_payload["workspace"]["exists"])
 
 
@@ -296,6 +296,11 @@ class TestPortal(unittest.TestCase):
             init_project(root, "Demo")
             (root / "学习资料").mkdir(exist_ok=True)
             (root / "学习资料" / "guide.html").write_text("<h1>Guide</h1>", encoding="utf-8")
+            (root / "学习资料" / "notes.md").write_text("# Plain Notes\n\nNo source header.\n", encoding="utf-8")
+            (root / "会议转录" / "Sync_2026-06-01.md").write_text(
+                "# Sync\n\n条目：10\n\n## 来源：2026-06-01_100000_abcdef123456.sqlite3\n",
+                encoding="utf-8",
+            )
             (root / "学习资料" / "~$temp.docx").write_text("temp", encoding="utf-8")
             (root / ".hidden").write_text("secret", encoding="utf-8")
 
@@ -311,6 +316,7 @@ class TestPortal(unittest.TestCase):
             out_file = Path(res["output"])
             self.assertTrue(out_file.is_file())
             self.assertEqual(res["schedule_count"], 1)
+            self.assertEqual(res["teamsub_count"], 1)
             self.assertGreaterEqual(res["pinned_count"], 2)  # guide.html + 变更日志.md
 
             html_text = out_file.read_text(encoding="utf-8")
@@ -320,6 +326,17 @@ class TestPortal(unittest.TestCase):
             self.assertIn('class="brand-logo"', html_text)
             self.assertIn("#3D6CE0", html_text)
             self.assertIn("#5B8DEF", html_text)
+            self.assertIn('"teamsub_session": "2026-06-01_100000_abcdef123456"', html_text)
+            self.assertIn("teamsub://open?session=", html_text)
+            self.assertIn('"name": "notes.md"', html_text)
+            # Plain markdown has empty teamsub_session
+            import re as _re
+            m = _re.search(r"const PORTAL = (\{.*?\});", html_text, _re.S)
+            self.assertIsNotNone(m)
+            portal_data = json.loads(m.group(1).replace("<\\/", "</"))
+            by_name = {f["name"]: f for f in portal_data["files"]}
+            self.assertEqual(by_name["Sync_2026-06-01.md"]["teamsub_session"], "2026-06-01_100000_abcdef123456")
+            self.assertEqual(by_name["notes.md"]["teamsub_session"], "")
             self.assertNotIn("~$temp.docx", html_text)
             self.assertNotIn(".hidden", html_text)
             self.assertNotIn('"name": "工作导航台.html"', html_text)

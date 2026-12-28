@@ -6,7 +6,7 @@
 
 把会议转录、纪要和变更日志放在同一个本地项目目录，换个 Agent 也能接着工作。Helm 找出缺失的纪要，Agent 起草内容，保存和发送由你决定。
 
-**v1.1.0** · Python 3.10+ · 运行时仅依赖标准库 · [MIT 许可](LICENSE)
+**v1.2.0** · Python 3.10+ · 运行时仅依赖标准库 · [MIT 许可](LICENSE)
 
 ## 试一试，找出缺失的双语纪要
 
@@ -59,7 +59,7 @@ python -m helm.cli minutes missing
 | [工作空间日志](skills/helm-workspace-log/SKILL.md) | 文件整理方案和按时间倒序排列的变更记录 |
 | [会议复盘](skills/helm-meeting-coach/SKILL.md) | 对照原文的沟通建议和练习计划 |
 
-## 离线导航台、日程与桌面提醒（v1.1.0）
+## 离线导航台、日程、提醒与 TeamsSub 联动（v1.2.0）
 
 ```bash
 python -m helm.cli schedule add --date 2026-06-01 --time 15:00 --title "项目周会"
@@ -72,6 +72,7 @@ python -m helm.cli skill install
 ```
 
 - `helm portal` 扫描工作区全部非隐藏文件，结合 `~/.helm/schedule.json` 与 `~/.helm/config.json` 中的 `portal.pinned` 生成离线单文件 `工作导航台.html`（暖白/暗色双主题、置顶卡片、分类筛选、即时搜索、一键复制路径）。
+- **TeamsSub 联动**：当会议转录 `.md` 前 15 行包含 `## 来源：<session>.sqlite3`（或 `## Source: <session>.sqlite3`）时，导航台操作列自动生成 `TeamsSub` 按钮（`teamsub://open?session=<session>`），点击直达 TeamsSub 对应历史会议详情页。
 - `helm remind` 通过 Windows 原生 WinRT Toast（含气球回退）在会前弹窗提醒，经由 `~/.helm/reminded.json` 去重，并可用 `schtasks` 注册静默用户级定时任务 `HelmMeetingReminder`。
 
 ## 连接 Agent
