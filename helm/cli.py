@@ -28,6 +28,7 @@ from helm.connectors.wechat import wechat_status
 from helm.portal import build_portal
 from helm.reminder import check_and_notify, install_windows_task, send_test_notification
 from helm.schedule import add_event, load_schedule, upcoming_events
+from helm.skills import install_skills, render_skill_guide
 from helm.workspace import OUTPUTS, append_changelog, init_project, layout, list_missing_minutes
 
 
@@ -73,23 +74,17 @@ def _register(cfg, name, root, **options):
 
 
 def _offer_skills() -> None:
-    source = Path(__file__).resolve().parent.parent / "skills"
-    if not source.is_dir():
-        print("Install skills from the Helm checkout.")
+    if input("Install missing Helm skills into detected agent skill directories? [y/N] ").strip().lower() != "y":
         return
-    if input("Install missing Helm skills in ~/.agents/skills? [y/N] ").strip().lower() != "y":
+    res = install_skills(overwrite=False)
+    if not res.get("ok"):
+        print(res.get("error", "Install skills from the Helm checkout."))
         return
-    target = Path.home() / ".agents" / "skills"
-    target.mkdir(parents=True, exist_ok=True)
-    for folder in sorted(source.glob("helm-*")):
-        if not (folder / "SKILL.md").is_file():
-            continue
-        dest = target / folder.name
-        if dest.exists() or dest.is_symlink():
-            print(f"Skipped existing {dest}")
-            continue
-        shutil.copytree(folder, dest)
-        print(f"Installed {dest}")
+    for entry in res.get("targets", []):
+        for name in entry.get("installed", []):
+            print(f"Installed {Path(entry['target']) / name}")
+        for name in entry.get("skipped", []):
+            print(f"Skipped existing {Path(entry['target']) / name}")
 
 
 def _interactive_setup() -> int:
@@ -263,6 +258,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_rinst.add_argument("--lead-minutes", type=int, default=15, help="Lead window in minutes (default: 15)")
     p_rinst.add_argument("--interval", type=int, default=5, help="Check interval in minutes (default: 5)")
 
+    p_skill = sub.add_parser("skill", help="Print Helm agent usage guide or install bundled skills")
+    skill_sub = p_skill.add_subparsers(dest="skill_cmd")
+    skill_sub.add_parser("show", help="Print Helm CLI/MCP/workflow guide")
+    p_skinst = skill_sub.add_parser("install", help="Sync skills/helm-* into detected agent skill directories")
+    p_skinst.add_argument("--force", action="store_true", help="Overwrite existing installed Helm skill directories")
+    p_skinst.add_argument("--target", action="append", default=[], help="Explicit target directory (repeatable)")
+
     p_init.add_argument("--language", choices=("zh", "en"))
     p_init.add_argument("--output", choices=OUTPUTS)
     p_init.add_argument("--folder", action="append", default=[], metavar="KEY=NAME")
@@ -287,6 +289,16 @@ def _run(argv: list[str] | None = None) -> int:
         if status == 0 and args.offer_skills:
             _offer_skills()
         return status
+
+    if args.command == "skill":
+        if args.skill_cmd in (None, "show"):
+            print(render_skill_guide())
+            return 0
+        if args.skill_cmd == "install":
+            res = install_skills(targets=args.target or None, overwrite=args.force)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok") else 1
+        return 0
 
     if args.command == "workspace":
         stored = load_config(runtime=False)

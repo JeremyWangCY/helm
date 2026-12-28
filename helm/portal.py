@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import html
 import json
@@ -15,6 +16,33 @@ from helm.schedule import load_schedule
 
 DEFAULT_PORTAL_FILENAME = "工作导航台.html"
 ROOT_CATEGORY = "根目录"
+ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+
+FALLBACK_ICON_SVG = (
+    '<svg viewBox="0 0 128 128" width="128" height="128" xmlns="http://www.w3.org/2000/svg">'
+    '<defs>'
+    '<linearGradient id="bg" x1="10" y1="8" x2="118" y2="120" gradientUnits="userSpaceOnUse">'
+    '<stop offset="0%" stop-color="#FFFDF9"/><stop offset="100%" stop-color="#EDF2FA"/></linearGradient>'
+    '<linearGradient id="sail" x1="30" y1="24" x2="84" y2="88" gradientUnits="userSpaceOnUse">'
+    '<stop offset="0%" stop-color="#5B8DEF"/><stop offset="100%" stop-color="#355DC4"/></linearGradient>'
+    '<linearGradient id="sun" x1="74" y1="26" x2="100" y2="52" gradientUnits="userSpaceOnUse">'
+    '<stop offset="0%" stop-color="#FDE08D"/><stop offset="100%" stop-color="#F5935B"/></linearGradient>'
+    '</defs>'
+    '<rect x="6" y="6" width="116" height="116" rx="30" fill="url(#bg)" stroke="#DCE5F2" stroke-width="2"/>'
+    '<circle cx="86" cy="42" r="14" fill="url(#sun)"/>'
+    '<path d="M58 26 C38 44, 30 64, 30 82 C30 85, 33 87, 36 87 L82 87 C86 87, 88 84, 86 81 C74 64, 65 44, 63 28 C62 24, 60 24, 58 26 Z" fill="url(#sail)"/>'
+    '<path d="M27 94 C27 92, 29 91, 31 91 L97 91 C99 91, 100 93, 99 95 C92 102, 80 105, 64 105 C48 105, 35 102, 27 94 Z" fill="#3B558C"/>'
+    '</svg>'
+)
+
+
+def _load_icon_svg() -> str:
+    icon_path = ASSETS_DIR / "helm-icon.svg"
+    if icon_path.is_file():
+        text = icon_path.read_text(encoding="utf-8").strip()
+        if text.startswith("<svg"):
+            return text
+    return FALLBACK_ICON_SVG
 
 
 def scan_workspace_files(root: Path, exclude_names: set[str] | None = None) -> list[dict[str, Any]]:
@@ -150,6 +178,11 @@ def render_portal_html(
     current = now or dt.datetime.now()
     categories = _ordered_categories(items, pinned)
     safe_title = html.escape(title)
+    icon_svg = _load_icon_svg()
+    favicon_b64 = base64.b64encode(icon_svg.encode("utf-8")).decode("ascii")
+    inline_logo = icon_svg.replace('width="512" height="512"', 'class="brand-logo" width="28" height="28" aria-hidden="true"')
+    if 'class="brand-logo"' not in inline_logo:
+        inline_logo = inline_logo.replace("<svg ", '<svg class="brand-logo" width="28" height="28" aria-hidden="true" ', 1)
     data_json = json.dumps(
         {
             "generatedAt": current.strftime("%Y-%m-%d %H:%M"),
@@ -168,35 +201,67 @@ def render_portal_html(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,{favicon_b64}" />
 <title>{safe_title}</title>
 <style>
-  :root {{
-    --bg: #f6f4ef;
-    --surface: #ffffff;
-    --surface-2: #f1eee7;
-    --border: #e2ddd3;
-    --text: #1c1b18;
-    --muted: #6b675e;
-    --accent: #c2410c;
-    --accent-soft: #fff1e8;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  /* Helm — C2 Warm Sail & Morning Sun Design System */
+  :root,
+  [data-theme="light"] {{
+    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "JetBrains Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
+    --bg-app: #F8F9FC;
+    --bg-surface: #FFFFFF;
+    --bg-subtle: #F2F5FA;
+    --bg-hover: #E6ECF5;
+    --border: #E3E8F2;
+    --border-strong: #CBD5E6;
+    --text-primary: #141B2D;
+    --text-secondary: #4A556E;
+    --text-muted: #76839B;
+    --accent: #3D6CE0;
+    --accent-hover: #2F58C4;
+    --accent-soft: #EEF3FE;
+    --accent-text: #2F58C4;
+    --ok-bg: #ECFDF5;
+    --ok-fg: #15803D;
+    --warn-bg: #FFF7ED;
+    --warn-fg: #C25E24;
+    --err-bg: #FEF2F2;
+    --err-fg: #DC2626;
+    --shadow-card: 0 1px 2px rgba(20, 27, 45, 0.04), 0 0 0 1px rgba(20, 27, 45, 0.01);
+    --shadow-card-hover: 0 4px 12px rgba(20, 27, 45, 0.06);
   }}
   [data-theme="dark"] {{
-    --bg: #161513;
-    --surface: #1f1e1b;
-    --surface-2: #282622;
-    --border: #33302a;
-    --text: #f3f1ec;
-    --muted: #a19c92;
-    --accent: #ea580c;
-    --accent-soft: #2e1f17;
+    --bg-app: #0E121A;
+    --bg-surface: #19202E;
+    --bg-subtle: #222B3D;
+    --bg-hover: #29344A;
+    --border: #263145;
+    --border-strong: #374663;
+    --text-primary: #F4F7FC;
+    --text-secondary: #A3B1C9;
+    --text-muted: #7484A0;
+    --accent: #5B8DEF;
+    --accent-hover: #7AA5F8;
+    --accent-soft: rgba(91, 141, 239, 0.16);
+    --accent-text: #93B8FA;
+    --ok-bg: rgba(34, 197, 94, 0.14);
+    --ok-fg: #4ADE80;
+    --warn-bg: rgba(245, 147, 91, 0.16);
+    --warn-fg: #FDBA8C;
+    --err-bg: rgba(239, 68, 68, 0.14);
+    --err-fg: #F87171;
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.32);
+    --shadow-card-hover: 0 6px 18px rgba(0, 0, 0, 0.42);
   }}
   * {{ box-sizing: border-box; }}
   html, body {{
     margin: 0; padding: 0;
-    background: var(--bg); color: var(--text);
-    font-family: var(--sans); font-size: 14px; line-height: 1.45;
+    background: var(--bg-app); color: var(--text-primary);
+    font-family: var(--font-sans); font-size: 13.5px; line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }}
   .wrap {{ max-width: 1260px; margin: 0 auto; padding: 16px 20px 32px; }}
   .topbar {{
@@ -204,38 +269,41 @@ def render_portal_html(
     gap: 10px; padding-bottom: 12px; margin-bottom: 14px;
     border-bottom: 1px solid var(--border);
   }}
-  .brand {{ display: flex; align-items: baseline; gap: 10px; }}
-  h1 {{ margin: 0; font-size: 18px; font-weight: 700; }}
-  .meta {{ font-family: var(--mono); font-size: 12px; color: var(--muted); }}
+  .brand {{ display: flex; align-items: center; gap: 10px; }}
+  .brand-logo {{ width: 28px; height: 28px; flex: 0 0 28px; display: block; }}
+  .brand-text {{ display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }}
+  h1 {{ margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }}
+  .meta {{ font-family: var(--font-mono); font-size: 12px; color: var(--text-muted); }}
   .controls {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
   .search {{
-    height: 32px; width: 250px; padding: 0 10px;
+    height: 32px; width: 256px; padding: 0 10px;
     border-radius: 8px; border: 1px solid var(--border);
-    background: var(--surface); color: var(--text); font-size: 13px; outline: none;
+    background: var(--bg-surface); color: var(--text-primary); font-size: 13px; outline: none;
   }}
   .search:focus {{ border-color: var(--accent); }}
   .btn {{
-    height: 32px; padding: 0 10px; border-radius: 8px;
-    border: 1px solid var(--border); background: var(--surface);
-    color: var(--text); font-size: 13px; cursor: pointer;
+    height: 32px; padding: 0 11px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--bg-surface);
+    color: var(--text-secondary); font-size: 13px; font-weight: 500; cursor: pointer;
   }}
-  .btn:hover {{ border-color: var(--accent); color: var(--accent); }}
+  .btn:hover {{ border-color: var(--border-strong); background: var(--bg-hover); color: var(--text-primary); }}
 
   .sched-bar {{
     display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-    padding: 9px 12px; margin-bottom: 12px; border-radius: 9px;
-    background: var(--surface); border: 1px solid var(--border);
+    padding: 9px 12px; margin-bottom: 12px; border-radius: 10px;
+    background: var(--bg-surface); border: 1px solid var(--border);
+    box-shadow: var(--shadow-card);
   }}
-  .sched-label {{ font-size: 12px; font-weight: 700; color: var(--muted); margin-right: 4px; }}
+  .sched-label {{ font-size: 12px; font-weight: 700; color: var(--text-muted); margin-right: 4px; }}
   .sched-item {{
     display: inline-flex; align-items: center; gap: 5px;
     padding: 3px 8px; border-radius: 6px; font-size: 12.5px;
-    background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+    background: var(--bg-subtle); color: var(--text-primary); border: 1px solid var(--border);
   }}
   .sched-item.today {{
-    background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600;
+    background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); font-weight: 600;
   }}
-  .sched-time {{ font-family: var(--mono); font-size: 11.5px; }}
+  .sched-time {{ font-family: var(--font-mono); font-size: 11.5px; }}
 
   .pinned {{
     display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
@@ -243,70 +311,74 @@ def render_portal_html(
   }}
   .pin-card {{
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 10px 12px; border-radius: 9px; text-decoration: none; color: var(--text);
-    background: var(--surface); border: 1px solid var(--border);
-    box-shadow: 0 1px 2px rgba(0,0,0,.04); transition: border-color .15s;
+    padding: 10px 12px; border-radius: 10px; text-decoration: none; color: var(--text-primary);
+    background: var(--bg-surface); border: 1px solid var(--border);
+    box-shadow: var(--shadow-card); transition: border-color .15s, box-shadow .15s;
   }}
-  .pin-card:hover {{ border-color: var(--accent); }}
-  .pin-label {{ font-weight: 600; font-size: 13.5px; }}
-  .pin-cat {{ font-size: 11.5px; color: var(--muted); }}
+  .pin-card:hover {{ border-color: var(--accent); box-shadow: var(--shadow-card-hover); }}
+  .pin-label {{ font-weight: 600; font-size: 13px; }}
+  .pin-cat {{ font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }}
 
   .tabs {{
     display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px;
   }}
   .tab {{
-    border: 1px solid var(--border); background: var(--surface);
-    color: var(--muted); border-radius: 8px; padding: 5px 11px;
+    border: 1px solid var(--border); background: var(--bg-surface);
+    color: var(--text-secondary); border-radius: 8px; padding: 5px 11px;
     font-size: 13px; font-weight: 500; cursor: pointer;
   }}
+  .tab:hover:not(.active) {{ background: var(--bg-hover); color: var(--text-primary); }}
   .tab.active {{
-    background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600;
+    background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); font-weight: 600;
   }}
-  .tab span {{ font-family: var(--mono); font-size: 11.5px; margin-left: 4px; opacity: .8; }}
+  .tab span {{ font-family: var(--font-mono); font-size: 11.5px; margin-left: 4px; opacity: .82; }}
 
   .table-box {{
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: 10px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,.04);
+    background: var(--bg-surface); border: 1px solid var(--border);
+    border-radius: 12px; overflow: hidden; box-shadow: var(--shadow-card);
   }}
   table {{ width: 100%; border-collapse: collapse; }}
   thead th {{
-    text-align: left; font-size: 12px; font-weight: 600; color: var(--muted);
-    background: var(--surface-2); padding: 9px 12px; border-bottom: 1px solid var(--border);
+    text-align: left; font-size: 12px; font-weight: 600; color: var(--text-muted);
+    background: var(--bg-subtle); padding: 9px 12px; border-bottom: 1px solid var(--border);
   }}
   tbody td {{
     padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: middle;
   }}
   tbody tr:last-child td {{ border-bottom: 0; }}
-  tbody tr:hover {{ background: var(--surface-2); }}
+  tbody tr:hover {{ background: var(--bg-subtle); }}
   a.file-link {{
-    color: var(--text); text-decoration: none; font-weight: 500;
+    color: var(--text-primary); text-decoration: none; font-weight: 500;
   }}
-  a.file-link:hover {{ color: var(--accent); text-decoration: underline; }}
-  .subpath {{ font-size: 12px; color: var(--muted); display: block; margin-top: 1px; }}
+  a.file-link:hover {{ color: var(--accent-text); text-decoration: underline; }}
+  .subpath {{ font-size: 12px; color: var(--text-muted); display: block; margin-top: 1px; }}
   .ext {{
-    display: inline-block; font-family: var(--mono); font-size: 11px; font-weight: 700;
-    padding: 1px 6px; border-radius: 5px; background: var(--surface-2); color: var(--muted);
+    display: inline-block; font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+    padding: 1px 6px; border-radius: 5px; background: var(--bg-subtle); color: var(--text-muted);
   }}
-  .ext-HTML {{ background: var(--accent-soft); color: var(--accent); }}
-  .ext-DOCX {{ background: rgba(37,99,235,.12); color: #2563eb; }}
-  .ext-XLSX {{ background: rgba(22,163,74,.12); color: #16a34a; }}
-  .ext-PDF {{ background: rgba(220,38,38,.12); color: #dc2626; }}
-  .ext-PPTX {{ background: rgba(217,119,6,.14); color: #d97706; }}
-  .mono {{ font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }}
+  .ext-HTML {{ background: var(--accent-soft); color: var(--accent-text); }}
+  .ext-DOCX {{ background: var(--accent-soft); color: var(--accent-text); }}
+  .ext-XLSX {{ background: var(--ok-bg); color: var(--ok-fg); }}
+  .ext-PDF {{ background: var(--err-bg); color: var(--err-fg); }}
+  .ext-PPTX {{ background: var(--warn-bg); color: var(--warn-fg); }}
+  .mono {{ font-family: var(--font-mono); font-size: 12px; color: var(--text-muted); white-space: nowrap; }}
   .copy-btn {{
-    border: 1px solid var(--border); background: var(--surface); color: var(--muted);
-    border-radius: 5px; padding: 2px 7px; font-size: 11.5px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-secondary);
+    border-radius: 6px; padding: 3px 8px; font-size: 11.5px; cursor: pointer;
   }}
-  .copy-btn:hover {{ border-color: var(--accent); color: var(--accent); }}
-  .empty {{ text-align: center; padding: 32px; color: var(--muted); }}
+  .copy-btn:hover {{ border-color: var(--accent); color: var(--accent-text); }}
+  .empty {{ text-align: center; padding: 32px; color: var(--text-muted); }}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="topbar">
     <div class="brand">
-      <h1>{safe_title}</h1>
-      <span class="meta" id="meta"></span>
+      {inline_logo}
+      <div class="brand-text">
+        <h1>{safe_title}</h1>
+        <span class="meta" id="meta"></span>
+      </div>
     </div>
     <div class="controls">
       <input class="search" id="search" type="search" placeholder="搜文件名 / 分类 / 日期 / 扩展名..." />

@@ -67,6 +67,8 @@ python -m helm.cli schedule list
 python -m helm.cli portal
 python -m helm.cli remind test
 python -m helm.cli remind install --lead-minutes 15
+python -m helm.cli skill
+python -m helm.cli skill install
 ```
 
 - `helm portal` generates a single-file offline HTML workspace index (`工作导航台.html`) with light/dark theme, pinned cards (`portal.pinned` in `~/.helm/config.json`), schedule bar, category tabs, instant search, and copy-path buttons.

@@ -14,8 +14,9 @@ import unittest
 from helm.config import load_config, redact_config, save_config
 from helm.connectors.email_imap import email_send, email_status
 from helm.portal import build_portal
-from helm.reminder import check_and_notify, send_test_notification
+from helm.reminder import _build_toast_script, check_and_notify, send_test_notification
 from helm.schedule import add_event, load_schedule, upcoming_events
+from helm.skills import discover_skill_targets, install_skills, render_skill_guide
 from helm.workspace import STANDARD_DIRS, append_changelog, init_project, list_missing_minutes
 
 
@@ -315,6 +316,10 @@ class TestPortal(unittest.TestCase):
             html_text = out_file.read_text(encoding="utf-8")
             self.assertIn("guide.html", html_text)
             self.assertIn("Demo Meeting", html_text)
+            self.assertIn('rel="icon" type="image/svg+xml"', html_text)
+            self.assertIn('class="brand-logo"', html_text)
+            self.assertIn("#3D6CE0", html_text)
+            self.assertIn("#5B8DEF", html_text)
             self.assertNotIn("~$temp.docx", html_text)
             self.assertNotIn(".hidden", html_text)
             self.assertNotIn('"name": "工作导航台.html"', html_text)
@@ -384,6 +389,53 @@ class TestReminder(unittest.TestCase):
             t_res = send_test_notification(notifier=fake_notify)
             self.assertTrue(t_res["ok"])
             self.assertEqual(len(sent), 2)
+
+            # Toast script includes appLogoOverride when logo_uri is provided
+            with_logo = _build_toast_script("Title", "Body", logo_uri="file:///C:/helm-icon.png")
+            self.assertIn("appLogoOverride", with_logo)
+            self.assertIn("file:///C:/helm-icon.png", with_logo)
+            without_logo = _build_toast_script("Title", "Body", logo_uri="")
+            self.assertIn("$logoUri = ''", without_logo)
+
+
+class TestSkills(unittest.TestCase):
+    def test_render_skill_guide(self) -> None:
+        guide = render_skill_guide()
+        self.assertIn("[helm:skill]", guide)
+        self.assertIn("helm_build_portal", guide)
+        self.assertIn("python -m helm.cli skill install", guide)
+
+    def test_discover_and_install_skills(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            (fake_home / ".claude").mkdir()
+            (fake_home / ".cursor").mkdir()
+
+            targets = discover_skill_targets(home=fake_home)
+            self.assertIn(fake_home / ".agents" / "skills", targets)
+            self.assertIn(fake_home / ".claude" / "skills", targets)
+            self.assertIn(fake_home / ".cursor" / "skills", targets)
+            self.assertNotIn(fake_home / ".codex" / "skills", targets)
+
+            res1 = install_skills(home=fake_home, overwrite=False)
+            self.assertTrue(res1["ok"])
+            self.assertEqual(len(res1["targets"]), 3)
+            self.assertEqual(len(res1["skills"]), 5)
+            for entry in res1["targets"]:
+                self.assertEqual(len(entry["installed"]), 5)
+                self.assertEqual(entry["skipped"], [])
+
+            # Modify one installed skill and verify overwrite=False preserves it
+            marker = fake_home / ".agents" / "skills" / "helm-setup" / "SKILL.md"
+            marker.write_text("custom-local", encoding="utf-8")
+            res2 = install_skills(home=fake_home, overwrite=False)
+            self.assertEqual(marker.read_text(encoding="utf-8"), "custom-local")
+            self.assertEqual(len(res2["targets"][0]["skipped"]), 5)
+
+            # With overwrite=True it updates cleanly
+            res3 = install_skills(home=fake_home, overwrite=True)
+            self.assertNotEqual(marker.read_text(encoding="utf-8"), "custom-local")
+            self.assertEqual(len(res3["targets"][0]["updated"]), 5)
 
 
 if __name__ == "__main__":

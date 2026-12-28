@@ -4,5 +4,8 @@ $flags = @()
 if ($python -eq "py") { $flags = @("-3") }
 & $python @flags -c "import sys; sys.exit(sys.version_info < (3,10))"
 if ($LASTEXITCODE) { throw "Python 3.10+ required" }
-& $python @flags (Join-Path $PSScriptRoot "helm/cli.py") setup --offer-skills
+$cli = Join-Path $PSScriptRoot "helm/cli.py"
+& $python @flags $cli setup
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $python @flags $cli skill install
 exit $LASTEXITCODE

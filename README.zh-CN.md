@@ -67,6 +67,8 @@ python -m helm.cli schedule list
 python -m helm.cli portal
 python -m helm.cli remind test
 python -m helm.cli remind install --lead-minutes 15
+python -m helm.cli skill
+python -m helm.cli skill install
 ```
 
 - `helm portal` 扫描工作区全部非隐藏文件，结合 `~/.helm/schedule.json` 与 `~/.helm/config.json` 中的 `portal.pinned` 生成离线单文件 `工作导航台.html`（暖白/暗色双主题、置顶卡片、分类筛选、即时搜索、一键复制路径）。

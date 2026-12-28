@@ -76,22 +76,45 @@ def _ps_escape(text: str) -> str:
     return text.replace("'", "''")
 
 
-def _build_toast_script(title: str, message: str, app_id: str = DEFAULT_AUMID) -> str:
+def _resolve_toast_logo(logo_path: str | Path | None = None) -> str:
+    candidate = (
+        Path(logo_path).expanduser().resolve()
+        if logo_path
+        else Path(__file__).resolve().parent.parent / "assets" / "helm-icon.png"
+    )
+    if candidate.is_file():
+        return candidate.as_uri()
+    return ""
+
+
+def _build_toast_script(
+    title: str,
+    message: str,
+    app_id: str = DEFAULT_AUMID,
+    logo_uri: str = "",
+) -> str:
     t = _ps_escape(title)
     m = _ps_escape(message)
     aid = _ps_escape(app_id)
+    logo = _ps_escape(logo_uri)
     return f"""
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $title = '{t}'
 $msg = '{m}'
 $appId = '{aid}'
+$logoUri = '{logo}'
 try {{
     [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
     [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
     $escapedTitle = [System.Security.SecurityElement]::Escape($title)
     $escapedMsg = [System.Security.SecurityElement]::Escape($msg)
-    $xmlStr = "<toast><visual><binding template='ToastGeneric'><text>$escapedTitle</text><text>$escapedMsg</text></binding></visual></toast>"
+    $logoXml = ''
+    if ($logoUri) {{
+        $escapedLogo = [System.Security.SecurityElement]::Escape($logoUri)
+        $logoXml = "<image placement='appLogoOverride' hint-crop='none' src='$escapedLogo'/>"
+    }}
+    $xmlStr = "<toast><visual><binding template='ToastGeneric'>$logoXml<text>$escapedTitle</text><text>$escapedMsg</text></binding></visual></toast>"
     $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
     $xml.LoadXml($xmlStr)
     $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
@@ -114,12 +137,18 @@ try {{
 """.strip()
 
 
-def send_windows_toast(title: str, message: str, app_id: str = DEFAULT_AUMID) -> dict[str, Any]:
+def send_windows_toast(
+    title: str,
+    message: str,
+    app_id: str = DEFAULT_AUMID,
+    logo_path: str | Path | None = None,
+) -> dict[str, Any]:
     """Display a Windows toast notification via PowerShell WinRT with NotifyIcon fallback."""
     if sys.platform != "win32":
         return {"ok": False, "error": "Windows toast notifications are only supported on Windows."}
 
-    script = _build_toast_script(title, message, app_id=app_id)
+    logo_uri = _resolve_toast_logo(logo_path)
+    script = _build_toast_script(title, message, app_id=app_id, logo_uri=logo_uri)
     encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
     shell = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
