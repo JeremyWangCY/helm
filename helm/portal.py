@@ -219,23 +219,54 @@ def _resolve_pinned(items: list[dict[str, Any]], pinned_cfg: list[Any] | None) -
     return pinned
 
 
-def _extract_preview_text(fpath: Path, ext: str, max_chars: int = 80000) -> str:
+def _extract_docx_text(fpath: Path) -> str:
+    """Extract DOCX body paragraphs and tables in original document order (pure stdlib)."""
+    with zipfile.ZipFile(fpath, "r") as zf:
+        xml_bytes = zf.read("word/document.xml")
+    root = ET.fromstring(xml_bytes)
+    w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    body = root.find(f"{w_ns}body")
+    if body is None:
+        return ""
+
+    def para_text(p_el: ET.Element) -> str:
+        parts: list[str] = []
+        for node in p_el.iter():
+            if node.tag == f"{w_ns}t" and node.text:
+                parts.append(node.text)
+            elif node.tag == f"{w_ns}tab":
+                parts.append("\t")
+            elif node.tag in (f"{w_ns}br", f"{w_ns}cr"):
+                parts.append("\n")
+        return "".join(parts).strip()
+
+    blocks: list[str] = []
+    for child in body:
+        if child.tag == f"{w_ns}p":
+            txt = para_text(child)
+            if txt:
+                blocks.append(txt)
+        elif child.tag == f"{w_ns}tbl":
+            tbl_lines: list[str] = []
+            for tr in child.findall(f".//{w_ns}tr"):
+                cells = []
+                for tc in tr.findall(f"{w_ns}tc"):
+                    cell_paras = [para_text(p) for p in tc.findall(f"{w_ns}p")]
+                    cells.append(" / ".join(x for x in cell_paras if x))
+                if any(cells):
+                    tbl_lines.append(" | ".join(cells))
+            if tbl_lines:
+                blocks.append("\n".join(tbl_lines))
+    return "\n\n".join(blocks)
+
+
+def _extract_preview_text(fpath: Path, ext: str, max_chars: int = 120000) -> str:
     """Extract clean readable text for in-app preview (DOCX / MD / TXT / JSON / CSV)."""
     try:
         if ext == "DOCX":
-            with zipfile.ZipFile(fpath, "r") as zf:
-                xml_bytes = zf.read("word/document.xml")
-            root = ET.fromstring(xml_bytes)
-            ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-            lines: list[str] = []
-            for para in root.findall(".//w:p", ns):
-                texts = [t.text for t in para.findall(".//w:t", ns) if t.text]
-                line = "".join(texts).strip()
-                if line:
-                    lines.append(line)
-            content = "\n\n".join(lines)
+            content = _extract_docx_text(fpath)
         elif ext in {"MD", "TXT", "JSON", "CSV"}:
-            if fpath.stat().st_size > 300_000:
+            if fpath.stat().st_size > 500_000:
                 with fpath.open("r", encoding="utf-8", errors="replace") as fh:
                     content = fh.read(max_chars) + "\n\n...(文件较大，已截断，请点击「外部程序打开」查看完整内容)"
                 return content
@@ -1363,17 +1394,20 @@ def render_portal_html(
 
   /* In-App File Preview Modal */
   .preview-card {{
-    width: min(1060px, 94vw); height: min(86vh, 860px);
+    width: min(1060px, 94vw); height: min(88vh, 880px); max-height: 88vh;
     background: var(--bg-surface); border: 1px solid var(--border); border-radius: 14px;
     box-shadow: var(--shadow-float); display: flex; flex-direction: column; overflow: hidden;
   }}
   .preview-head {{
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0;
     padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--bg-subtle);
   }}
   .preview-title-wrap {{ display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }}
   .preview-title {{ font-size: 13.5px; font-weight: 700; color: var(--text-primary); }}
-  .preview-body {{ flex: 1; min-height: 0; overflow: auto; background: var(--bg-surface); }}
+  .preview-body {{
+    flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+    overscroll-behavior: contain; background: var(--bg-surface);
+  }}
   .preview-iframe {{ width: 100%; height: 100%; border: 0; display: block; background: #FFFFFF; }}
   .preview-img-wrap {{ width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; padding: 18px; background: var(--bg-subtle); }}
   .preview-img {{ max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }}

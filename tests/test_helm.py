@@ -747,7 +747,9 @@ class TestMajorPlanAndDailyBoard(unittest.TestCase):
                     zf.writestr(
                         "word/document.xml",
                         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-                        "<w:body><w:p><w:r><w:t>Hello DOCX Preview Content</w:t></w:r></w:p></w:body></w:document>",
+                        "<w:body><w:p><w:r><w:t>Hello DOCX Preview Content</w:t></w:r></w:p>"
+                        "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>ColA</w:t></w:r></w:p></w:tc>"
+                        "<w:tc><w:p><w:r><w:t>ColB</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>",
                     )
                 weekly_tpl = json.loads((repo_root / "templates" / "weekly-report.example.json").read_text(encoding="utf-8"))
                 wres = build_weekly_report(weekly_tpl, workspace_root=ws, config_path=cfg_path)
