@@ -505,6 +505,79 @@ def _scan_daily_reports(root: Path, items: list[dict[str, Any]]) -> list[dict[st
     return reports
 
 
+def _find_missing_minutes(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Compare transcripts and minutes (supporting both nested <meeting>/<date>/ and flat layouts)."""
+    def _is_transcript(it: dict[str, Any]) -> bool:
+        c = str(it.get("raw_cat") or it.get("cat") or "").lower()
+        return ("转录" in c or "transcript" in c) and str(it.get("ext") or "").upper() in {"MD", "TXT"}
+
+    def _is_minute(it: dict[str, Any]) -> bool:
+        c = str(it.get("raw_cat") or it.get("cat") or "").lower()
+        return ("纪要" in c or "minute" in c) and str(it.get("ext") or "").upper() in {"DOCX", "MD", "PDF"}
+
+    def _series_key(it: dict[str, Any]) -> str:
+        sub = str(it.get("sub") or "").strip()
+        if sub:
+            return sub.split("/")[0].strip().lower()
+        stem = Path(str(it.get("name") or "")).stem
+        stem = re.sub(r"_(?:中文纪要|英文纪要|cn|en)$", "", stem, flags=re.I)
+        stem = re.sub(r"_20\d\d-\d\d-\d\d(?:_\d{4})?$", "", stem)
+        return stem.strip().lower()
+
+    def _minute_lang(name: str) -> str:
+        low = name.lower()
+        if "中文" in low or "_cn" in low or "_zh" in low:
+            return "cn"
+        if "英文" in low or "_en" in low:
+            return "en"
+        return "both"
+
+    minute_langs: dict[tuple[str, str], set[str]] = {}
+    for it in items:
+        if not _is_minute(it):
+            continue
+        key = (_series_key(it), str(it.get("biz_date") or ""))
+        lang = _minute_lang(str(it.get("name") or ""))
+        bucket = minute_langs.setdefault(key, set())
+        if lang == "both":
+            bucket.update({"cn", "en"})
+        else:
+            bucket.add(lang)
+
+    seen_sessions: dict[tuple[str, str], dict[str, Any]] = {}
+    for it in items:
+        if not _is_transcript(it):
+            continue
+        s_key = _series_key(it)
+        b_date = str(it.get("biz_date") or "")
+        key = (s_key, b_date)
+        if key in seen_sessions:
+            continue
+        sub = str(it.get("sub") or "").strip()
+        meeting_label = sub.split("/")[0].strip() if sub else Path(str(it.get("name") or "")).stem
+        seen_sessions[key] = {
+            "meeting": meeting_label,
+            "date": b_date,
+            "transcript": str(it.get("name") or ""),
+            "rel": str(it.get("rel") or ""),
+        }
+
+    missing: list[dict[str, Any]] = []
+    for key, info in sorted(seen_sessions.items(), key=lambda kv: (kv[1]["date"], kv[1]["meeting"]), reverse=True):
+        langs = minute_langs.get(key, set())
+        miss_cn = "cn" not in langs
+        miss_en = "en" not in langs
+        if miss_cn or miss_en:
+            missing.append(
+                {
+                    **info,
+                    "missing_cn": miss_cn,
+                    "missing_en": miss_en,
+                }
+            )
+    return missing
+
+
 def render_portal_html(
     *,
     title: str,
@@ -519,6 +592,7 @@ def render_portal_html(
     daily_reports: list[dict[str, Any]] | None = None,
     weekly_reports: list[dict[str, Any]] | None = None,
     previews: dict[str, str] | None = None,
+    missing_minutes: list[dict[str, Any]] | None = None,
     now: dt.datetime | None = None,
 ) -> str:
     current = now or dt.datetime.now()
@@ -563,6 +637,7 @@ def render_portal_html(
             "dailyReports": daily_reports or [],
             "weeklyReports": weekly_reports or [],
             "previews": previews or {},
+            "missingMinutes": missing_minutes or [],
             "pinned": pinned,
             "categories": categories,
             "files": items,
@@ -1624,6 +1699,10 @@ let state = {{
   dailyCalMonth: 0,
   weeklyWeek: (PORTAL.weeklyReports && PORTAL.weeklyReports.length) ? PORTAL.weeklyReports[0].week : "",
   weeklySortDir: "desc",
+  minutesQuery: "",
+  minutesSeries: "",
+  minutesDate: "",
+  minutesLang: "all",
 }};
 const HAS_PEOPLE = Boolean(PORTAL.people && PORTAL.people.total > 0);
 const HAS_PLAN = Boolean(PORTAL.majorPlan && PORTAL.majorPlan.milestones && PORTAL.majorPlan.milestones.length > 0);
@@ -3171,22 +3250,101 @@ function renderMain() {{
   const sources = Array.from(new Set(baseRows.map(f => f.raw_cat || f.cat))).sort((a, b) => a.localeCompare(b, "zh-CN"));
   const hasMultiSources = state.view !== "__all__" && sources.length >= 2;
   if (state.fileSource && !sources.includes(state.fileSource)) state.fileSource = "";
-  const rows = (hasMultiSources && state.fileSource)
+  let rows = (hasMultiSources && state.fileSource)
     ? baseRows.filter(f => (f.raw_cat || f.cat) === state.fileSource)
-    : baseRows;
-  const sourceBar = hasMultiSources ? `
-    <div class="people-toolbar">
-      <div class="seg-group">
-        <button class="seg-btn ${{state.fileSource === "" ? "active" : ""}}" type="button" data-file-src="">全部<span class="seg-cnt">${{baseRows.length}}</span></button>
-        ${{sources.map(s => {{
-          const cnt = baseRows.filter(f => (f.raw_cat || f.cat) === s).length;
-          return `<button class="seg-btn ${{state.fileSource === s ? "active" : ""}}" type="button" data-file-src="${{esc(s)}}">${{esc(s)}}<span class="seg-cnt">${{cnt}}</span></button>`;
-        }}).join("")}}
-      </div>
-    </div>` : "";
+    : baseRows.slice();
+
+  const isMinutesView = state.view === minutesCat && Boolean(minutesCat);
+  const isTranscriptView = state.view === transcriptCat && Boolean(transcriptCat);
+  let topBar = "";
+
+  if (isMinutesView || isTranscriptView) {{
+    const allSeries = Array.from(new Set(baseRows.map(f => (f.sub || "").split("/")[0]).filter(Boolean))).sort((a, b) => a.localeCompare(b, "zh-CN"));
+    if (state.minutesSeries && !allSeries.includes(state.minutesSeries)) state.minutesSeries = "";
+    const mq = state.minutesQuery.trim().toLowerCase();
+    if (mq) {{
+      rows = rows.filter(f => {{
+        const pv = (PORTAL.previews && PORTAL.previews[f.rel]) || "";
+        return `${{f.name}} ${{f.sub}} ${{f.biz_date}} ${{pv.slice(0, 6000)}}`.toLowerCase().includes(mq);
+      }});
+    }}
+    if (state.minutesSeries) {{
+      rows = rows.filter(f => (f.sub || "").split("/")[0] === state.minutesSeries);
+    }}
+    if (state.minutesDate) {{
+      rows = rows.filter(f => (f.biz_date || (f.mtime || "").slice(0, 10)) === state.minutesDate);
+    }}
+    if (isMinutesView && state.minutesLang !== "all") {{
+      rows = rows.filter(f => {{
+        const low = f.name.toLowerCase();
+        return state.minutesLang === "zh"
+          ? (low.includes("中文") || low.includes("_cn") || low.includes("_zh"))
+          : (low.includes("英文") || low.includes("_en"));
+      }});
+    }}
+
+    let missingBanner = "";
+    if (isMinutesView) {{
+      const miss = PORTAL.missingMinutes || [];
+      if (!miss.length) {{
+        missingBanner = `<div class="dr-toolbar" style="padding:8px 12px;border-radius:10px;background:var(--ok-bg);border:1px solid var(--ok-bd);color:var(--ok-fg);font-size:12.5px;font-weight:600"><span>✓ 全部转录均已补齐中英文纪要</span></div>`;
+      }} else {{
+        const cmd = "请帮我补齐以下会议纪要：\\n" + miss.map(x => `- ${{x.date}} ${{x.meeting}}（${{[x.missing_cn ? "缺中文" : "", x.missing_en ? "缺英文" : ""].filter(Boolean).join("/")}}，转录：${{x.transcript}}）`).join("\\n");
+        const tags = miss.slice(0, 4).map(x => `
+          <span style="display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;background:var(--bg-surface);border:1px solid var(--warn-bd);font-size:12px">
+            <span class="mono">${{esc(x.date)}}</span>
+            <strong>${{esc(x.meeting)}}</strong>
+            ${{x.missing_cn ? `<span class="st-badge st-risk">缺中文</span>` : ""}}
+            ${{x.missing_en ? `<span class="st-badge st-warn">缺英文</span>` : ""}}
+          </span>`).join("");
+        missingBanner = `
+          <div class="dr-toolbar" style="padding:10px 13px;border-radius:10px;background:var(--warn-bg);border:1px solid var(--warn-bd);color:var(--warn-fg);gap:10px;align-items:center">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;min-width:0">
+              <strong style="font-size:12.5px;white-space:nowrap">查漏补缺 · 发现 ${{miss.length}} 场缺失纪要</strong>
+              ${{tags}}
+              ${{miss.length > 4 ? `<span class="mtime">等共 ${{miss.length}} 场</span>` : ""}}
+            </div>
+            <button class="copy-btn" type="button" data-copy-text="${{esc(cmd)}}" style="border-color:var(--warn-bd);color:var(--warn-fg);font-weight:600">复制补齐指令</button>
+          </div>`;
+      }}
+    }}
+
+    const seriesOpts = `<option value="">全部会议 (${{allSeries.length}})</option>`
+      + allSeries.map(s => `<option value="${{esc(s)}}" ${{state.minutesSeries === s ? "selected" : ""}}>${{esc(s)}}</option>`).join("");
+    const langSeg = isMinutesView ? `
+      <div class="seg-group sm">
+        <button class="seg-btn ${{state.minutesLang === "all" ? "active" : ""}}" type="button" data-min-lang="all">全部</button>
+        <button class="seg-btn ${{state.minutesLang === "zh" ? "active" : ""}}" type="button" data-min-lang="zh">中文</button>
+        <button class="seg-btn ${{state.minutesLang === "en" ? "active" : ""}}" type="button" data-min-lang="en">英文</button>
+      </div>` : "";
+    const hasFilter = Boolean(state.minutesQuery || state.minutesSeries || state.minutesDate || (isMinutesView && state.minutesLang !== "all"));
+
+    topBar = `
+      ${{missingBanner}}
+      <div class="plan-toolbar">
+        <input class="people-search" id="minutesSearch" type="search" value="${{esc(state.minutesQuery)}}" placeholder="搜会议名 / 文件名 / 纪要正文关键词..." autocomplete="off" />
+        <div class="dr-select-group">
+          <select class="dr-select" id="minutesSeriesSelect" style="max-width:220px">${{seriesOpts}}</select>
+          <input class="dr-select" id="minutesDateInput" type="date" value="${{esc(state.minutesDate)}}" style="width:142px;font-family:var(--font-mono)" title="按日期筛选" />
+          ${{langSeg}}
+          ${{hasFilter ? `<button class="pmo-btn" type="button" id="clearMinutesFilterBtn">清空筛选</button>` : ""}}
+        </div>
+      </div>`;
+  }} else if (hasMultiSources) {{
+    topBar = `
+      <div class="people-toolbar">
+        <div class="seg-group">
+          <button class="seg-btn ${{state.fileSource === "" ? "active" : ""}}" type="button" data-file-src="">全部<span class="seg-cnt">${{baseRows.length}}</span></button>
+          ${{sources.map(s => {{
+            const cnt = baseRows.filter(f => (f.raw_cat || f.cat) === s).length;
+            return `<button class="seg-btn ${{state.fileSource === s ? "active" : ""}}" type="button" data-file-src="${{esc(s)}}">${{esc(s)}}<span class="seg-cnt">${{cnt}}</span></button>`;
+          }}).join("")}}
+        </div>
+      </div>`;
+  }}
   titleEl.textContent = state.view === "__all__" ? "全部文件" : state.view;
   rightEl.innerHTML = `<span class="mtime">${{rows.length}} 个文件</span><button class="pmo-btn" type="button" data-jump="home">返回首页</button>`;
-  mainEl.innerHTML = sourceBar + renderFileTable(rows);
+  mainEl.innerHTML = topBar + renderFileTable(rows);
 }}
 
 function renderAll() {{
@@ -3220,6 +3378,10 @@ document.getElementById("sideNav").addEventListener("click", e => {{
   projPop.classList.remove("open");
   state.q = "";
   state.fileSource = "";
+  state.minutesQuery = "";
+  state.minutesSeries = "";
+  state.minutesDate = "";
+  state.minutesLang = "all";
   document.getElementById("search").value = "";
   state.view = btn.dataset.view;
   renderAll();
@@ -3426,6 +3588,20 @@ document.addEventListener("click", e => {{
     renderMain();
     return;
   }}
+  const minLangBtn = e.target.closest("button[data-min-lang]");
+  if (minLangBtn) {{
+    state.minutesLang = minLangBtn.dataset.minLang;
+    renderMain();
+    return;
+  }}
+  if (e.target.closest("#clearMinutesFilterBtn")) {{
+    state.minutesQuery = "";
+    state.minutesSeries = "";
+    state.minutesDate = "";
+    state.minutesLang = "all";
+    renderMain();
+    return;
+  }}
   if (e.target.closest("button[data-dp-latest]") && HAS_DAILY) {{
     const list = getOrderedDailyReports();
     state.dailyDate = list[0].date;
@@ -3501,12 +3677,27 @@ document.addEventListener("input", e => {{
       nextInput.focus();
       try {{ nextInput.setSelectionRange(pos, pos); }} catch {{}}
     }}
+  }} else if (e.target && e.target.id === "minutesSearch") {{
+    state.minutesQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    renderMain();
+    const nextInput = document.getElementById("minutesSearch");
+    if (nextInput) {{
+      nextInput.focus();
+      try {{ nextInput.setSelectionRange(pos, pos); }} catch {{}}
+    }}
   }}
 }});
 
 document.addEventListener("change", e => {{
   if (e.target && e.target.id === "weeklySelect") {{
     state.weeklyWeek = e.target.value;
+    renderMain();
+  }} else if (e.target && e.target.id === "minutesSeriesSelect") {{
+    state.minutesSeries = e.target.value;
+    renderMain();
+  }} else if (e.target && e.target.id === "minutesDateInput") {{
+    state.minutesDate = e.target.value;
     renderMain();
   }}
 }});
@@ -3621,6 +3812,7 @@ def build_portal(
     daily_reports = _scan_daily_reports(root_path, items)
     weekly_reports = _scan_weekly_reports(root_path, items)
     previews = _collect_previews(items)
+    missing_minutes = _find_missing_minutes(items)
 
     html_doc = render_portal_html(
         title=portal_title,
@@ -3635,6 +3827,7 @@ def build_portal(
         daily_reports=daily_reports,
         weekly_reports=weekly_reports,
         previews=previews,
+        missing_minutes=missing_minutes,
         now=current,
     )
     out_path = root_path / filename

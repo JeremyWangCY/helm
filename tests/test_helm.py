@@ -267,7 +267,7 @@ class TestMcpServerStdio(unittest.TestCase):
 
             # 6: doctor
             doc_payload = json.loads(responses[5]["result"]["content"][0]["text"])
-            self.assertEqual(doc_payload["version"], "1.7.1")
+            self.assertEqual(doc_payload["version"], "1.7.2")
             self.assertTrue(doc_payload["workspace"]["exists"])
 
 
@@ -728,6 +728,7 @@ class TestMajorPlanAndDailyBoard(unittest.TestCase):
                 self.assertIn("renderDailyReportView", html_text)
                 self.assertIn("data-copy-followup", html_text)
                 self.assertIn("dailyCalPopover", html_text)
+                self.assertIn("data-min-lang", html_text)
                 self.assertIn("Day 2 progress summary", html_text)
                 self.assertIn("Production Try-Out", html_text)
                 # Empty 周报 dir stays in sidebar categories when no weekly report exists; 日报 is not duplicated
@@ -772,6 +773,9 @@ class TestMajorPlanAndDailyBoard(unittest.TestCase):
                 self.assertNotIn("周报", cats2)
                 # Transcripts must appear before Minutes
                 self.assertLess(cats2.index("会议转录"), cats2.index("会议纪要"))
+                self.assertIn("missingMinutes", html_text2)
+                self.assertIn("查漏补缺", html_text2)
+                self.assertIn("复制补齐指令", html_text2)
             finally:
                 if old_env is None:
                     os.environ.pop("HELM_MAJOR_PLAN", None)
