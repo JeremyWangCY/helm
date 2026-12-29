@@ -1288,6 +1288,56 @@ def render_portal_html(
   .fu-src-meet {{ font-size: 12px; font-weight: 500; color: var(--text-secondary); }}
   .fu-src-quote {{ font-size: 12px; color: var(--text-muted); padding-left: 8px; border-left: 2px solid var(--border); }}
 
+  /* Mini Calendar Date Picker Popover (Daily Report) */
+  .dp-wrap {{ position: relative; display: inline-flex; align-items: center; }}
+  .dp-trigger {{
+    display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px;
+    border-radius: 8px; border: 1px solid var(--border); background: var(--bg-surface);
+    color: var(--text-primary); font-family: var(--font-mono); font-size: 12.5px; font-weight: 600;
+    cursor: pointer; white-space: nowrap;
+  }}
+  .dp-trigger svg {{ width: 14px; height: 14px; color: var(--accent); flex-shrink: 0; }}
+  .dp-trigger:hover {{ border-color: var(--accent); color: var(--accent-text); }}
+  .dp-pop {{
+    position: absolute; top: calc(100% + 6px); left: 0; z-index: 55; width: 272px;
+    background: var(--bg-surface); border: 1px solid var(--border); border-radius: 12px;
+    box-shadow: var(--shadow-float); padding: 12px; display: none; flex-direction: column; gap: 8px;
+  }}
+  .dp-pop.open {{ display: flex; }}
+  .dp-head {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; }}
+  .dp-month {{ font-size: 13px; font-weight: 700; color: var(--text-primary); font-family: var(--font-mono); }}
+  .dp-nav {{
+    width: 26px; height: 26px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--bg-surface); color: var(--text-secondary); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 13px;
+  }}
+  .dp-nav:hover {{ border-color: var(--accent); color: var(--accent-text); }}
+  .dp-grid {{ display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; text-align: center; }}
+  .dp-wd {{ font-size: 11px; font-weight: 600; color: var(--text-muted); padding: 3px 0; }}
+  .dp-day {{
+    position: relative; height: 32px; border-radius: 7px; border: 1px solid transparent;
+    background: transparent; color: var(--text-muted); opacity: 0.42;
+    font-family: var(--font-mono); font-size: 12px; cursor: default;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  }}
+  .dp-day.out {{ opacity: 0.18; }}
+  .dp-day.has-report {{
+    opacity: 1; color: var(--text-primary); font-weight: 600; cursor: pointer;
+    background: var(--bg-subtle); border-color: var(--border);
+  }}
+  .dp-day.has-report:hover {{ border-color: var(--accent); color: var(--accent-text); }}
+  .dp-day.has-report::after {{
+    content: ""; width: 4px; height: 4px; border-radius: 50%; background: var(--accent);
+  }}
+  .dp-day.selected {{
+    opacity: 1; background: var(--accent); border-color: var(--accent); color: #FFFFFF;
+  }}
+  .dp-day.selected::after {{ background: #FFFFFF; }}
+  .dp-foot {{
+    display: flex; align-items: center; justify-content: space-between;
+    padding-top: 8px; border-top: 1px solid var(--border);
+  }}
+
   /* Table Column Sorting & Minimal Arrow Button */
   th.sortable {{ cursor: pointer; user-select: none; white-space: nowrap; }}
   th.sortable:hover {{ color: var(--accent-text); }}
@@ -1535,7 +1585,9 @@ let state = {{
   planSortCol: "forecast",
   planSortDir: "asc",
   dailyDate: (PORTAL.dailyReports && PORTAL.dailyReports.length) ? PORTAL.dailyReports[0].date : "",
-  dailySortDir: "desc",
+  dailyCalOpen: false,
+  dailyCalYear: 0,
+  dailyCalMonth: 0,
   weeklyWeek: (PORTAL.weeklyReports && PORTAL.weeklyReports.length) ? PORTAL.weeklyReports[0].week : "",
   weeklySortDir: "desc",
 }};
@@ -2461,13 +2513,50 @@ function renderPlanView() {{
 }}
 
 function getOrderedDailyReports() {{
-  const arr = (PORTAL.dailyReports || []).slice();
-  if (state.dailySortDir === "asc") {{
-    arr.sort((a, b) => a.date.localeCompare(b.date));
-  }} else {{
-    arr.sort((a, b) => b.date.localeCompare(a.date));
+  return (PORTAL.dailyReports || []).slice().sort((a, b) => b.date.localeCompare(a.date));
+}}
+
+function renderDailyCalPopover(list, selectedDate) {{
+  const byDate = {{}};
+  list.forEach(r => {{ byDate[r.date] = r; }});
+  const baseD = parseIso(selectedDate || PORTAL.today);
+  const year = state.dailyCalYear || baseD.getFullYear();
+  const month = state.dailyCalMonth || (baseD.getMonth() + 1); // 1..12
+  const first = new Date(year, month - 1, 1);
+  const startWd = (first.getDay() + 6) % 7; // 0=Mon..6=Sun
+  const startDate = addDays(first, -startWd);
+  const cells = [];
+  for (let i = 0; i < 42; i++) {{
+    const d = addDays(startDate, i);
+    const iso = formatIso(d);
+    const inMonth = (d.getMonth() + 1) === month;
+    const rep = byDate[iso];
+    const isSel = iso === selectedDate;
+    const cls = ["dp-day", inMonth ? "" : "out", rep ? "has-report" : "", isSel ? "selected" : ""].filter(Boolean).join(" ");
+    const tip = rep && rep.data && rep.data.headline ? `${{iso}} · ${{rep.data.headline}}` : iso;
+    cells.push(
+      rep
+        ? `<button class="${{cls}}" type="button" data-dp-pick="${{iso}}" title="${{esc(tip)}}">${{d.getDate()}}</button>`
+        : `<span class="${{cls}}" title="${{esc(iso)}}">${{d.getDate()}}</span>`
+    );
   }}
-  return arr;
+  return `
+    <div class="dp-pop ${{state.dailyCalOpen ? "open" : ""}}" id="dailyCalPopover">
+      <div class="dp-head">
+        <button class="dp-nav" type="button" data-dp-month="-1" title="上个月">‹</button>
+        <span class="dp-month">${{year}} 年 ${{String(month).padStart(2, "0")}} 月</span>
+        <button class="dp-nav" type="button" data-dp-month="1" title="下个月">›</button>
+      </div>
+      <div class="dp-grid">
+        ${{["一","二","三","四","五","六","日"].map(w => `<span class="dp-wd">${{w}}</span>`).join("")}}
+        ${{cells.join("")}}
+      </div>
+      <div class="dp-foot">
+        <span class="mtime">共 ${{list.length}} 篇日报</span>
+        <button class="copy-btn teamsub-btn" type="button" data-dp-latest="1">最新日报</button>
+      </div>
+    </div>
+  `;
 }}
 
 function formatDailyPlainText(cur) {{
@@ -2514,22 +2603,18 @@ function renderDailyReportView() {{
   if (curIdx < 0) {{ curIdx = 0; state.dailyDate = list[0].date; }}
   const cur = list[curIdx];
   window.__CURRENT_DAILY_REPORT__ = cur;
-  const isDesc = state.dailySortDir !== "asc";
-  const hasPrev = isDesc ? (curIdx < list.length - 1) : (curIdx > 0);
-  const hasNext = isDesc ? (curIdx > 0) : (curIdx < list.length - 1);
-
-  const opts = list.map(r => {{
-    const hl = r.data && r.data.headline ? ` · ${{r.data.headline.slice(0, 26)}}` : "";
-    return `<option value="${{esc(r.date)}}" ${{r.date === cur.date ? "selected" : ""}}>${{esc(r.date)}}${{esc(hl)}}</option>`;
-  }}).join("");
+  const hasPrev = curIdx < list.length - 1;
+  const hasNext = curIdx > 0;
 
   const toolbar = `
     <div class="dr-toolbar">
       <div class="dr-select-group">
         <button class="pmo-btn" type="button" data-dr-step="prev" ${{hasPrev ? "" : "disabled style='opacity:.45;cursor:not-allowed'"}}>‹ 前一天</button>
-        <select class="dr-select" id="dailyDateSelect">${{opts}}</select>
+        <div class="dp-wrap">
+          <button class="dp-trigger" type="button" id="dailyDateBtn">${{ICONS.calendar}}<span>${{esc(cur.date)}}</span><span style="opacity:.6">▾</span></button>
+          ${{renderDailyCalPopover(list, cur.date)}}
+        </div>
         <button class="pmo-btn" type="button" data-dr-step="next" ${{hasNext ? "" : "disabled style='opacity:.45;cursor:not-allowed'"}}>后一天 ›</button>
-        <button class="sort-arrow-btn" type="button" data-toggle-daily-sort="1" title="${{isDesc ? "当前：最新优先，点击切换最早优先" : "当前：最早优先，点击切换最新优先"}}">${{isDesc ? "↓" : "↑"}}</button>
       </div>
       <div class="dr-select-group">
         ${{cur.data ? `<button class="pmo-btn" type="button" id="copyDailyPlainBtn">复制纯文本</button>` : ""}}
@@ -3110,6 +3195,11 @@ document.addEventListener("click", e => {{
   if (!e.target.closest("#projectSwitcherBtn") && !e.target.closest("#projectPopover")) {{
     projPop.classList.remove("open");
   }}
+  if (state.dailyCalOpen && !e.target.closest(".dp-wrap")) {{
+    state.dailyCalOpen = false;
+    const pop = document.getElementById("dailyCalPopover");
+    if (pop) pop.classList.remove("open");
+  }}
   if (e.target.id === "briefModal" || e.target.closest("#closeBriefBtn")) {{
     closeBriefModal();
     return;
@@ -3275,8 +3365,37 @@ document.addEventListener("click", e => {{
     renderMain();
     return;
   }}
-  if (e.target.closest("[data-toggle-daily-sort]")) {{
-    state.dailySortDir = state.dailySortDir === "desc" ? "asc" : "desc";
+  if (e.target.closest("#dailyDateBtn")) {{
+    state.dailyCalOpen = !state.dailyCalOpen;
+    if (state.dailyCalOpen) {{
+      const d = parseIso(state.dailyDate || PORTAL.today);
+      state.dailyCalYear = d.getFullYear();
+      state.dailyCalMonth = d.getMonth() + 1;
+    }}
+    renderMain();
+    return;
+  }}
+  const dpMonthBtn = e.target.closest("button[data-dp-month]");
+  if (dpMonthBtn) {{
+    const delta = Number(dpMonthBtn.dataset.dpMonth);
+    const curD = new Date((state.dailyCalYear || parseIso(state.dailyDate || PORTAL.today).getFullYear()), ((state.dailyCalMonth || (parseIso(state.dailyDate || PORTAL.today).getMonth() + 1)) - 1) + delta, 1);
+    state.dailyCalYear = curD.getFullYear();
+    state.dailyCalMonth = curD.getMonth() + 1;
+    state.dailyCalOpen = true;
+    renderMain();
+    return;
+  }}
+  const dpPickBtn = e.target.closest("button[data-dp-pick]");
+  if (dpPickBtn) {{
+    state.dailyDate = dpPickBtn.dataset.dpPick;
+    state.dailyCalOpen = false;
+    renderMain();
+    return;
+  }}
+  if (e.target.closest("button[data-dp-latest]") && HAS_DAILY) {{
+    const list = getOrderedDailyReports();
+    state.dailyDate = list[0].date;
+    state.dailyCalOpen = false;
     renderMain();
     return;
   }}
@@ -3289,11 +3408,11 @@ document.addEventListener("click", e => {{
   if (drStepBtn && HAS_DAILY) {{
     const list = getOrderedDailyReports();
     const idx = list.findIndex(r => r.date === state.dailyDate);
-    const isDesc = state.dailySortDir !== "asc";
-    const step = drStepBtn.dataset.drStep === "prev" ? (isDesc ? 1 : -1) : (isDesc ? -1 : 1);
+    const step = drStepBtn.dataset.drStep === "prev" ? 1 : -1;
     const nextIdx = idx + step;
     if (idx >= 0 && nextIdx >= 0 && nextIdx < list.length) {{
       state.dailyDate = list[nextIdx].date;
+      state.dailyCalOpen = false;
       renderMain();
     }}
     return;
@@ -3352,10 +3471,7 @@ document.addEventListener("input", e => {{
 }});
 
 document.addEventListener("change", e => {{
-  if (e.target && e.target.id === "dailyDateSelect") {{
-    state.dailyDate = e.target.value;
-    renderMain();
-  }} else if (e.target && e.target.id === "weeklySelect") {{
+  if (e.target && e.target.id === "weeklySelect") {{
     state.weeklyWeek = e.target.value;
     renderMain();
   }}
@@ -3370,6 +3486,9 @@ document.addEventListener("keydown", e => {{
     closeBriefModal();
     closePreviewModal();
     closeTrashModal();
+    state.dailyCalOpen = false;
+    const dpPop = document.getElementById("dailyCalPopover");
+    if (dpPop) dpPop.classList.remove("open");
     projPop.classList.remove("open");
     if (document.activeElement === searchInput) {{
       searchInput.value = "";

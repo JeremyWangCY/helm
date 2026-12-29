@@ -429,7 +429,7 @@ class TestPortal(unittest.TestCase):
             self.assertIn("data-file-col", html_text)
             self.assertIn("data-toggle-recent-sort", html_text)
             self.assertIn("data-plan-col", html_text)
-            self.assertIn("data-toggle-daily-sort", html_text)
+            self.assertIn("dailyDateBtn", html_text)
             self.assertNotIn("~$temp.docx", html_text)
             self.assertNotIn(".hidden", html_text)
             self.assertNotIn('"name": "工作导航台.html"', html_text)
@@ -727,7 +727,7 @@ class TestMajorPlanAndDailyBoard(unittest.TestCase):
                 self.assertIn("data-plan-prog", html_text)
                 self.assertIn("renderDailyReportView", html_text)
                 self.assertIn("data-copy-followup", html_text)
-                self.assertIn("dailyDateSelect", html_text)
+                self.assertIn("dailyCalPopover", html_text)
                 self.assertIn("Day 2 progress summary", html_text)
                 self.assertIn("Production Try-Out", html_text)
                 # Empty 周报 dir stays in sidebar categories when no weekly report exists; 日报 is not duplicated
