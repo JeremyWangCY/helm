@@ -21,6 +21,7 @@ DEFAULT_PORTAL_FILENAME = "工作导航台.html"
 ROOT_CATEGORY = "根目录"
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 TEAMSUB_SOURCE_RE = re.compile(r"^##\s*(?:来源|Source)[：:]\s*([^\s]+?)(?:\.sqlite3)?\s*$")
+BIZ_DATE_RE = re.compile(r"(20\d\d-\d\d-\d\d)")
 
 FALLBACK_ICON_SVG = (
     '<svg viewBox="0 0 128 128" width="128" height="128" xmlns="http://www.w3.org/2000/svg">'
@@ -88,6 +89,9 @@ def scan_workspace_files(root: Path, exclude_names: set[str] | None = None) -> l
             ext = fpath.suffix.lstrip(".").upper() or "FILE"
             href = "/".join(quote(p) for p in parts)
             teamsub_session = _extract_teamsub_session(fpath) if ext == "MD" else ""
+            mtime_str = mtime.strftime("%Y-%m-%d %H:%M")
+            found_dates = BIZ_DATE_RE.findall(rel.as_posix())
+            biz_date = found_dates[-1] if found_dates else mtime_str[:10]
             items.append(
                 {
                     "name": fname,
@@ -97,13 +101,14 @@ def scan_workspace_files(root: Path, exclude_names: set[str] | None = None) -> l
                     "abs": str(fpath),
                     "href": href,
                     "ext": ext,
-                    "mtime": mtime.strftime("%Y-%m-%d %H:%M"),
+                    "biz_date": biz_date,
+                    "mtime": mtime_str,
                     "mtime_ts": stat.st_mtime,
                     "size_kb": round(stat.st_size / 1024, 1),
                     "teamsub_session": teamsub_session,
                 }
             )
-    items.sort(key=lambda x: (-x["mtime_ts"], x["rel"]))
+    items.sort(key=lambda x: (x["biz_date"], x["mtime_ts"]), reverse=True)
     return items
 
 
@@ -215,16 +220,19 @@ def _scan_daily_reports(root: Path, items: list[dict[str, Any]]) -> list[dict[st
                 "href": matched["href"],
                 "abs": matched["abs"],
                 "ext": matched["ext"],
+                "biz_date": matched.get("biz_date") or matched["mtime"][:10],
                 "teamsub_session": ts or str(matched.get("teamsub_session") or ""),
             }
         href = "/".join(quote(p) for p in Path(norm).parts) if norm else ""
         ext = Path(norm).suffix.lstrip(".").upper() if norm else ""
         abs_str = str((root / norm).resolve()) if norm else ""
+        dates = BIZ_DATE_RE.findall(norm)
         return {
             "label": label or raw_path,
             "href": href,
             "abs": abs_str,
             "ext": ext,
+            "biz_date": dates[-1] if dates else "",
             "teamsub_session": ts,
         }
 
@@ -246,9 +254,11 @@ def _scan_daily_reports(root: Path, items: list[dict[str, Any]]) -> list[dict[st
                 parsed = json.loads(fpath.read_text(encoding="utf-8-sig"))
                 if isinstance(parsed, dict):
                     entry["data"] = parsed
-                    entry["resolved_outputs"] = [
+                    resolved_outs = [
                         resolve_ref(o) for o in (parsed.get("outputs") or []) if o
                     ]
+                    resolved_outs.sort(key=lambda o: (o.get("biz_date") or d_str, o.get("label") or ""), reverse=True)
+                    entry["resolved_outputs"] = resolved_outs
             except Exception:
                 continue
 
@@ -744,6 +754,10 @@ def render_portal_html(
     background: var(--bg-surface); color: var(--accent-text); font-weight: 600;
     box-shadow: var(--shadow-xs);
   }}
+  .seg-group.sm {{ padding: 2px; border-radius: 8px; }}
+  .seg-group.sm .seg-btn {{ height: 24px; padding: 0 8px; font-size: 11.5px; border-radius: 6px; }}
+  th.sortable {{ cursor: pointer; user-select: none; }}
+  th.sortable:hover {{ color: var(--accent-text); }}
   .seg-cnt {{ font-family: var(--font-mono); font-size: 11px; opacity: 0.78; }}
   .people-search {{
     width: 240px; height: 32px; padding: 0 10px; border-radius: 8px;
@@ -1102,13 +1116,17 @@ const ICONS = {{
 let state = {{
   view: "home",
   q: "",
+  fileSort: "date_desc",
+  recentSort: "date_desc",
   peopleCamp: "all",
   peopleQuery: "",
   calMode: "week",
   calAnchor: PORTAL.today,
   planLevel: "",
   planQuery: "",
+  planSort: "date_asc",
   dailyDate: (PORTAL.dailyReports && PORTAL.dailyReports.length) ? PORTAL.dailyReports[0].date : "",
+  dailySort: "date_desc",
 }};
 const HAS_PEOPLE = Boolean(PORTAL.people && PORTAL.people.total > 0);
 const HAS_PLAN = Boolean(PORTAL.majorPlan && PORTAL.majorPlan.milestones && PORTAL.majorPlan.milestones.length > 0);
@@ -1355,7 +1373,8 @@ function renderHome() {{
       `).join("")}}</div>`
     : `<div class="empty">暂无置顶快捷文件</div>`;
 
-  const recentFiles = PORTAL.files.slice(0, 6);
+  const recentSorted = sortFiles(PORTAL.files, state.recentSort);
+  const recentFiles = recentSorted.slice(0, 6);
   const recentHtml = recentFiles.length
     ? `<div class="file-list">${{recentFiles.map(f => `
         <div class="file-row">
@@ -1368,7 +1387,7 @@ function renderHome() {{
           </div>
           <div class="file-right">
             <span class="ext ext-${{esc(f.ext)}}">${{esc(f.ext)}}</span>
-            <span class="mtime">${{esc(f.mtime.slice(5))}}</span>
+            <span class="mtime" title="修改于 ${{esc(f.mtime)}}">${{esc(f.biz_date || f.mtime.slice(0, 10))}}</span>
             ${{renderActions(f)}}
           </div>
         </div>
@@ -1462,7 +1481,10 @@ function renderHome() {{
             <h2 class="sec-title">最近更新</h2>
             <span class="sec-count">${{recentFiles.length}}</span>
           </div>
-          <span class="mtime">按修改时间倒序</span>
+          <div class="seg-group sm">
+            <button class="seg-btn ${{state.recentSort === "date_desc" ? "active" : ""}}" type="button" data-recent-sort="date_desc">最新在前</button>
+            <button class="seg-btn ${{state.recentSort === "date_asc" ? "active" : ""}}" type="button" data-recent-sort="date_asc">最早在前</button>
+          </div>
         </div>
         ${{recentHtml}}
       </section>
@@ -1485,24 +1507,48 @@ function renderHome() {{
   `;
 }}
 
+function sortFiles(list, mode) {{
+  const arr = list.slice();
+  if (mode === "date_asc") {{
+    arr.sort((a, b) => (a.biz_date || "").localeCompare(b.biz_date || "") || (a.mtime_ts - b.mtime_ts) || a.name.localeCompare(b.name));
+  }} else if (mode === "name_asc") {{
+    arr.sort((a, b) => a.name.localeCompare(b.name, "zh-CN") || (b.mtime_ts - a.mtime_ts));
+  }} else {{
+    arr.sort((a, b) => (b.biz_date || "").localeCompare(a.biz_date || "") || (b.mtime_ts - a.mtime_ts) || a.name.localeCompare(b.name));
+  }}
+  return arr;
+}}
+
+function renderFileSortBar() {{
+  return `
+    <div class="seg-group sm">
+      <button class="seg-btn ${{state.fileSort === "date_desc" ? "active" : ""}}" type="button" data-file-sort="date_desc">最新日期</button>
+      <button class="seg-btn ${{state.fileSort === "date_asc" ? "active" : ""}}" type="button" data-file-sort="date_asc">最早日期</button>
+      <button class="seg-btn ${{state.fileSort === "name_asc" ? "active" : ""}}" type="button" data-file-sort="name_asc">按名称</button>
+    </div>
+  `;
+}}
+
 function renderFileTable(rows) {{
-  if (!rows.length) {{
+  const sorted = sortFiles(rows, state.fileSort);
+  if (!sorted.length) {{
     return `<section class="card"><div class="empty">无匹配文件</div></section>`;
   }}
+  const dateArrow = state.fileSort === "date_asc" ? " ↑" : (state.fileSort === "date_desc" ? " ↓" : "");
   return `
     <section class="card table-card">
       <table>
         <thead>
           <tr>
             <th style="width:12%">分类</th>
-            <th style="width:46%">文件与目录</th>
+            <th style="width:45%">文件与目录</th>
             <th style="width:8%">类型</th>
-            <th style="width:16%">更新时间</th>
+            <th class="sortable" style="width:17%" data-toggle-file-date="1">日期${{dateArrow}}</th>
             <th style="width:18%">操作</th>
           </tr>
         </thead>
         <tbody>
-          ${{rows.map(f => `
+          ${{sorted.map(f => `
             <tr>
               <td><span class="file-cat-pill">${{esc(f.cat)}}</span></td>
               <td>
@@ -1510,7 +1556,7 @@ function renderFileTable(rows) {{
                 ${{f.sub ? `<div class="file-sub truncate">${{esc(f.sub)}}</div>` : ""}}
               </td>
               <td><span class="ext ext-${{esc(f.ext)}}">${{esc(f.ext)}}</span></td>
-              <td class="mtime">${{esc(f.mtime)}}</td>
+              <td class="mtime" title="修改于 ${{esc(f.mtime)}}">${{esc(f.biz_date || f.mtime.slice(0, 10))}} <span style="opacity:.6">${{esc(f.mtime.slice(11))}}</span></td>
               <td>${{renderActions(f)}}</td>
             </tr>
           `).join("")}}
@@ -1879,6 +1925,15 @@ function renderPlanView() {{
     if (!q) return true;
     return `${{m.code}} ${{m.name}} ${{m.phase}} ${{m.status}} ${{m.notes}}`.toLowerCase().includes(q);
   }});
+  const lvlRank = l => (l === "P0" ? 0 : (l === "P1" ? 1 : 2));
+  const effDate = m => m.forecast_date || m.baseline_date || "9999-99-99";
+  if (state.planSort === "date_desc") {{
+    rows.sort((a, b) => effDate(b).localeCompare(effDate(a)) || lvlRank(a.level) - lvlRank(b.level));
+  }} else if (state.planSort === "level") {{
+    rows.sort((a, b) => lvlRank(a.level) - lvlRank(b.level) || effDate(a).localeCompare(effDate(b)));
+  }} else {{
+    rows.sort((a, b) => effDate(a).localeCompare(effDate(b)) || lvlRank(a.level) - lvlRank(b.level));
+  }}
 
   const p0Html = p0Gates.length ? `<div class="p0-grid">${{p0Gates.slice(0, 6).map(g => {{
     const isDone = g.status === "已完成";
@@ -1913,6 +1968,10 @@ function renderPlanView() {{
   const segBtns = [["", "全部"], ["P0", "P0 门点"], ["P1", "P1 关键"], ["P2", "P2 工作"]].map(([val, lbl]) =>
     `<button class="seg-btn ${{state.planLevel === val ? "active" : ""}}" type="button" data-plan-lvl="${{val}}">${{lbl}}</button>`
   ).join("");
+  const sortBtns = [["date_asc", "最近到期"], ["date_desc", "最晚到期"], ["level", "按等级"]].map(([val, lbl]) =>
+    `<button class="seg-btn ${{state.planSort === val ? "active" : ""}}" type="button" data-plan-sort="${{val}}">${{lbl}}</button>`
+  ).join("");
+  const planArrow = state.planSort === "date_desc" ? " ↓" : (state.planSort === "date_asc" ? " ↑" : "");
 
   const tbody = rows.length ? rows.map(m => `
     <tr>
@@ -1943,7 +2002,10 @@ function renderPlanView() {{
       ${{p0Html}}
       <div class="plan-toolbar">
         <input class="people-search" id="planSearch" type="search" value="${{esc(state.planQuery)}}" placeholder="搜代号 / 节点名称 / 阶段 / 备注..." autocomplete="off" />
-        <div class="seg-group">${{segBtns}}</div>
+        <div class="dr-select-group">
+          <div class="seg-group">${{segBtns}}</div>
+          <div class="seg-group">${{sortBtns}}</div>
+        </div>
       </div>
     </section>
     <section class="card table-card">
@@ -1955,7 +2017,7 @@ function renderPlanView() {{
             <th style="width:36%">节点名称与说明</th>
             <th style="width:10%">阶段</th>
             <th style="width:11%">基线日期</th>
-            <th style="width:11%">预测日期</th>
+            <th class="sortable" style="width:11%" data-toggle-plan-date="1">预测日期${{planArrow}}</th>
             <th style="width:6%">偏差</th>
             <th style="width:8%">状态</th>
           </tr>
@@ -1966,14 +2028,25 @@ function renderPlanView() {{
   `;
 }}
 
+function getOrderedDailyReports() {{
+  const arr = (PORTAL.dailyReports || []).slice();
+  if (state.dailySort === "date_asc") {{
+    arr.sort((a, b) => a.date.localeCompare(b.date));
+  }} else {{
+    arr.sort((a, b) => b.date.localeCompare(a.date));
+  }}
+  return arr;
+}}
+
 function renderDailyReportView() {{
-  const list = PORTAL.dailyReports || [];
+  const list = getOrderedDailyReports();
   if (!list.length) return `<section class="card"><div class="empty">暂无历史工作日报</div></section>`;
   let curIdx = list.findIndex(r => r.date === state.dailyDate);
   if (curIdx < 0) {{ curIdx = 0; state.dailyDate = list[0].date; }}
   const cur = list[curIdx];
-  const hasPrev = curIdx < list.length - 1; // list is sorted desc (older is higher idx)
-  const hasNext = curIdx > 0;
+  const isDesc = state.dailySort !== "date_asc";
+  const hasPrev = isDesc ? (curIdx < list.length - 1) : (curIdx > 0);
+  const hasNext = isDesc ? (curIdx > 0) : (curIdx < list.length - 1);
 
   const opts = list.map(r => {{
     const hl = r.data && r.data.headline ? ` · ${{r.data.headline.slice(0, 26)}}` : "";
@@ -1986,6 +2059,10 @@ function renderDailyReportView() {{
         <button class="pmo-btn" type="button" data-dr-step="prev" ${{hasPrev ? "" : "disabled style='opacity:.45;cursor:not-allowed'"}}>‹ 前一天</button>
         <select class="dr-select" id="dailyDateSelect">${{opts}}</select>
         <button class="pmo-btn" type="button" data-dr-step="next" ${{hasNext ? "" : "disabled style='opacity:.45;cursor:not-allowed'"}}>后一天 ›</button>
+        <div class="seg-group sm">
+          <button class="seg-btn ${{isDesc ? "active" : ""}}" type="button" data-daily-sort="date_desc">最新优先</button>
+          <button class="seg-btn ${{!isDesc ? "active" : ""}}" type="button" data-daily-sort="date_asc">最早优先</button>
+        </div>
       </div>
       <div class="dr-select-group">
         ${{cur.html_href ? `<a class="pmo-btn" href="${{cur.html_href}}" target="_blank">独立网页打开</a>` : ""}}
@@ -2120,7 +2197,7 @@ function renderMain() {{
     );
     const pHits = searchPeople(state.q);
     titleEl.textContent = `搜索结果 · 文件 ${{rows.length}} · 人员 ${{pHits.length}}`;
-    rightEl.innerHTML = `<button class="pmo-btn" type="button" id="clearSearchBtn">清空搜索</button>`;
+    rightEl.innerHTML = `${{renderFileSortBar()}}<button class="pmo-btn" type="button" id="clearSearchBtn">清空搜索</button>`;
     const peopleBlock = pHits.length
       ? `<section class="card">
           <div class="sec-head">
@@ -2173,7 +2250,7 @@ function renderMain() {{
     ? PORTAL.files
     : PORTAL.files.filter(f => f.cat === state.view);
   titleEl.textContent = state.view === "__all__" ? "全部文件" : state.view;
-  rightEl.innerHTML = `<span class="mtime">${{rows.length}} 个文件</span><button class="pmo-btn" type="button" data-jump="home">返回首页</button>`;
+  rightEl.innerHTML = `<span class="mtime">${{rows.length}} 个文件</span>${{renderFileSortBar()}}<button class="pmo-btn" type="button" data-jump="home">返回首页</button>`;
   mainEl.innerHTML = renderFileTable(rows);
 }}
 
@@ -2282,15 +2359,49 @@ document.addEventListener("click", e => {{
     renderMain();
     return;
   }}
+  const fileSortBtn = e.target.closest("button[data-file-sort]");
+  if (fileSortBtn) {{
+    state.fileSort = fileSortBtn.dataset.fileSort;
+    renderMain();
+    return;
+  }}
+  if (e.target.closest("[data-toggle-file-date]")) {{
+    state.fileSort = state.fileSort === "date_desc" ? "date_asc" : "date_desc";
+    renderMain();
+    return;
+  }}
+  const recentSortBtn = e.target.closest("button[data-recent-sort]");
+  if (recentSortBtn) {{
+    state.recentSort = recentSortBtn.dataset.recentSort;
+    renderMain();
+    return;
+  }}
+  const planSortBtn = e.target.closest("button[data-plan-sort]");
+  if (planSortBtn) {{
+    state.planSort = planSortBtn.dataset.planSort;
+    renderMain();
+    return;
+  }}
+  if (e.target.closest("[data-toggle-plan-date]")) {{
+    state.planSort = state.planSort === "date_asc" ? "date_desc" : "date_asc";
+    renderMain();
+    return;
+  }}
+  const dailySortBtn = e.target.closest("button[data-daily-sort]");
+  if (dailySortBtn) {{
+    state.dailySort = dailySortBtn.dataset.dailySort;
+    renderMain();
+    return;
+  }}
   const drStepBtn = e.target.closest("button[data-dr-step]");
   if (drStepBtn && HAS_DAILY) {{
-    const list = PORTAL.dailyReports;
+    const list = getOrderedDailyReports();
     const idx = list.findIndex(r => r.date === state.dailyDate);
-    if (drStepBtn.dataset.drStep === "prev" && idx >= 0 && idx < list.length - 1) {{
-      state.dailyDate = list[idx + 1].date;
-      renderMain();
-    }} else if (drStepBtn.dataset.drStep === "next" && idx > 0) {{
-      state.dailyDate = list[idx - 1].date;
+    const isDesc = state.dailySort !== "date_asc";
+    const step = drStepBtn.dataset.drStep === "prev" ? (isDesc ? 1 : -1) : (isDesc ? -1 : 1);
+    const nextIdx = idx + step;
+    if (idx >= 0 && nextIdx >= 0 && nextIdx < list.length) {{
+      state.dailyDate = list[nextIdx].date;
       renderMain();
     }}
     return;

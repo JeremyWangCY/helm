@@ -1,3 +1,3 @@
 """Helm — agent-neutral personal work hub and PMO workflow kit."""
 
-__version__ = "1.6.0"
+__version__ = "1.6.1"

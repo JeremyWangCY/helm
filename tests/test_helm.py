@@ -264,7 +264,7 @@ class TestMcpServerStdio(unittest.TestCase):
 
             # 6: doctor
             doc_payload = json.loads(responses[5]["result"]["content"][0]["text"])
-            self.assertEqual(doc_payload["version"], "1.6.0")
+            self.assertEqual(doc_payload["version"], "1.6.1")
             self.assertTrue(doc_payload["workspace"]["exists"])
 
 
@@ -414,7 +414,12 @@ class TestPortal(unittest.TestCase):
             portal_data = json.loads(m.group(1).replace("<\\/", "</"))
             by_name = {f["name"]: f for f in portal_data["files"]}
             self.assertEqual(by_name["Sync_2026-06-01.md"]["teamsub_session"], "2026-06-01_100000_abcdef123456")
+            self.assertEqual(by_name["Sync_2026-06-01.md"]["biz_date"], "2026-06-01")
             self.assertEqual(by_name["notes.md"]["teamsub_session"], "")
+            self.assertIn("data-file-sort", html_text)
+            self.assertIn("data-recent-sort", html_text)
+            self.assertIn("data-plan-sort", html_text)
+            self.assertIn("data-daily-sort", html_text)
             self.assertNotIn("~$temp.docx", html_text)
             self.assertNotIn(".hidden", html_text)
             self.assertNotIn('"name": "工作导航台.html"', html_text)
