@@ -10,9 +10,9 @@ from typing import Any
 STANDARD_DIRS: tuple[str, ...] = (
     "会议转录",
     "会议纪要",
-    "项目表格",
-    "汇报材料",
-    "学习资料",
+    "日报",
+    "周报",
+    "学习材料",
 )
 
 TRANSCRIPT_EXTENSIONS: tuple[str, ...] = (".md", ".txt")
@@ -25,8 +25,8 @@ def _escape_md_cell(text: str) -> str:
 
 
 LAYOUT = ".helm-workspace.json"
-KEYS = ("transcripts", "minutes", "tables", "reports", "study")
-EN_DIRS = ("Transcripts", "Minutes", "Tables", "Reports", "Study")
+KEYS = ("transcripts", "minutes", "daily", "weekly", "study")
+EN_DIRS = ("Transcripts", "Minutes", "Daily", "Weekly", "Study")
 OUTPUTS = ("both", "zh", "en")
 
 

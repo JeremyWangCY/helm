@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -264,7 +265,7 @@ class TestMcpServerStdio(unittest.TestCase):
 
             # 6: doctor
             doc_payload = json.loads(responses[5]["result"]["content"][0]["text"])
-            self.assertEqual(doc_payload["version"], "1.6.2")
+            self.assertEqual(doc_payload["version"], "1.6.3")
             self.assertTrue(doc_payload["workspace"]["exists"])
 
 
@@ -368,8 +369,10 @@ class TestPortal(unittest.TestCase):
             sched_path = Path(tmp) / "schedule.json"
             init_project(root, "Demo")
             (root / "学习资料").mkdir(exist_ok=True)
+            (root / "参考材料").mkdir(exist_ok=True)
             (root / "学习资料" / "guide.html").write_text("<h1>Guide</h1>", encoding="utf-8")
             (root / "学习资料" / "notes.md").write_text("# Plain Notes\n\nNo source header.\n", encoding="utf-8")
+            (root / "参考材料" / "spec_2026-05-10.pdf").write_text("pdf", encoding="utf-8")
             (root / "会议转录" / "Sync_2026-06-01.md").write_text(
                 "# Sync\n\n条目：10\n\n## 来源：2026-06-01_100000_abcdef123456.sqlite3\n",
                 encoding="utf-8",
@@ -416,6 +419,11 @@ class TestPortal(unittest.TestCase):
             self.assertEqual(by_name["Sync_2026-06-01.md"]["teamsub_session"], "2026-06-01_100000_abcdef123456")
             self.assertEqual(by_name["Sync_2026-06-01.md"]["biz_date"], "2026-06-01")
             self.assertEqual(by_name["notes.md"]["teamsub_session"], "")
+            self.assertEqual(by_name["guide.html"]["cat"], "学习材料")
+            self.assertEqual(by_name["guide.html"]["raw_cat"], "学习资料")
+            self.assertEqual(by_name["spec_2026-05-10.pdf"]["cat"], "学习材料")
+            self.assertEqual(by_name["spec_2026-05-10.pdf"]["raw_cat"], "参考材料")
+            self.assertIn("data-file-src", html_text)
             self.assertIn("data-file-sort", html_text)
             self.assertIn("data-recent-sort", html_text)
             self.assertIn("data-plan-sort", html_text)
@@ -634,11 +642,11 @@ class TestDailyReport(unittest.TestCase):
                 "# Weekly Sync\n\n## 来源：2026-06-01_100000_abcdef123456.sqlite3\n",
                 encoding="utf-8",
             )
-            out_dir = ws / "汇报材料" / "日报"
-            res = build_daily_report(payload, output_dir=out_dir, workspace_root=ws)
+            res = build_daily_report(payload, workspace_root=ws)
             self.assertTrue(res["ok"])
             html_path = Path(res["html"])
             json_path = Path(res["json"])
+            self.assertEqual(html_path.parent, ws / "日报")
             self.assertTrue(html_path.is_file())
             self.assertTrue(json_path.is_file())
             self.assertEqual(html_path.name, "2026-06-01_工作日报.html")
@@ -648,9 +656,9 @@ class TestDailyReport(unittest.TestCase):
             self.assertIn("2026-06-01 工作日报", html_text)
             self.assertIn('class="brand-logo"', html_text)
             self.assertIn("← 返回工作导航台", html_text)
-            self.assertIn("../../%E5%B7%A5%E4%BD%9C%E5%AF%BC%E8%88%AA%E5%8F%B0.html", html_text)
-            self.assertIn("../../%E4%BC%9A%E8%AE%AE%E7%BA%AA%E8%A6%81/", html_text)
-            self.assertIn("../../%E5%8F%98%E6%9B%B4%E6%97%A5%E5%BF%97.md", html_text)
+            self.assertIn("../%E5%B7%A5%E4%BD%9C%E5%AF%BC%E8%88%AA%E5%8F%B0.html", html_text)
+            self.assertIn("../%E4%BC%9A%E8%AE%AE%E7%BA%AA%E8%A6%81/", html_text)
+            self.assertIn("../%E5%8F%98%E6%9B%B4%E6%97%A5%E5%BF%97.md", html_text)
             self.assertIn("teamsub://open?session=2026-06-01_100000_abcdef123456", html_text)
             self.assertIn("复制路径", html_text)
             self.assertIn("#3D6CE0", html_text)
@@ -715,6 +723,12 @@ class TestMajorPlanAndDailyBoard(unittest.TestCase):
                 self.assertIn("dailyDateSelect", html_text)
                 self.assertIn("Day 2 progress summary", html_text)
                 self.assertIn("Production Try-Out", html_text)
+                # Empty 周报 dir stays in sidebar categories; 日报 is not duplicated below top 工作日报 tab
+                cat_match = re.search(r'"categories":\s*(\[[^\]]*\])', html_text)
+                self.assertIsNotNone(cat_match)
+                cats = json.loads(cat_match.group(1))
+                self.assertIn("周报", cats)
+                self.assertNotIn("日报", cats)
             finally:
                 if old_env is None:
                     os.environ.pop("HELM_MAJOR_PLAN", None)

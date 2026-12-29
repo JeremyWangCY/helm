@@ -114,7 +114,7 @@ class _WorkspaceLinker:
     def portal_href(self, portal_filename: str = DEFAULT_PORTAL_FILENAME) -> str:
         if self.root and self.out_dir:
             return _rel_href(self.root / portal_filename, self.out_dir)
-        return f"../../{quote(portal_filename)}"
+        return f"../{quote(portal_filename)}"
 
     def linkify_text(self, text: Any) -> str:
         raw = str(text or "").strip()
@@ -641,7 +641,7 @@ def build_daily_report(
     else:
         if not ws_root:
             raise ValueError("Workspace root is not configured. Pass output_dir or configure workspace.root.")
-        out_dir = ws_root / "汇报材料" / "日报"
+        out_dir = ws_root / "日报"
 
     out_dir.mkdir(parents=True, exist_ok=True)
     html_path = out_dir / f"{date_str}_工作日报.html"

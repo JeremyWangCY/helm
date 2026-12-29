@@ -66,7 +66,36 @@ def _extract_teamsub_session(fpath: Path) -> str:
     return ""
 
 
-def scan_workspace_files(root: Path, exclude_names: set[str] | None = None) -> list[dict[str, Any]]:
+def _resolve_category_group(
+    raw_cat: str,
+    all_raw_cats: set[str],
+    custom_groups: dict[str, list[str]] | None = None,
+) -> str:
+    """Map physical top-level folder names into logical sidebar categories (100% generic)."""
+    if isinstance(custom_groups, dict):
+        for group_name, members in custom_groups.items():
+            if isinstance(members, list) and raw_cat in members:
+                return str(group_name).strip() or raw_cat
+
+    def _is_learning_material(name: str) -> bool:
+        low = name.lower()
+        if any(ex in low for ex in ("汇报", "report", "纪要", "minute", "转录", "transcript", "表", "table")):
+            return False
+        return any(k in low for k in ("学习", "材料", "资料", "study", "reference", "material"))
+
+    if _is_learning_material(raw_cat):
+        matching = [c for c in all_raw_cats if _is_learning_material(c)]
+        if len(matching) >= 2:
+            return "学习材料"
+    return raw_cat
+
+
+def scan_workspace_files(
+    root: Path,
+    exclude_names: set[str] | None = None,
+    *,
+    category_groups: dict[str, list[str]] | None = None,
+) -> list[dict[str, Any]]:
     """Recursively scan non-hidden files under workspace root."""
     excluded = exclude_names or set()
     items: list[dict[str, Any]] = []
@@ -82,7 +111,7 @@ def scan_workspace_files(root: Path, exclude_names: set[str] | None = None) -> l
                 continue
             rel = fpath.relative_to(root)
             parts = rel.parts
-            cat = parts[0] if len(parts) > 1 else ROOT_CATEGORY
+            raw_cat = parts[0] if len(parts) > 1 else ROOT_CATEGORY
             sub = "/".join(parts[1:-1]) if len(parts) > 2 else ""
             stat = fpath.stat()
             mtime = dt.datetime.fromtimestamp(stat.st_mtime)
@@ -95,7 +124,8 @@ def scan_workspace_files(root: Path, exclude_names: set[str] | None = None) -> l
             items.append(
                 {
                     "name": fname,
-                    "cat": cat,
+                    "cat": raw_cat,
+                    "raw_cat": raw_cat,
                     "sub": sub,
                     "rel": rel.as_posix(),
                     "abs": str(fpath),
@@ -108,6 +138,12 @@ def scan_workspace_files(root: Path, exclude_names: set[str] | None = None) -> l
                     "teamsub_session": teamsub_session,
                 }
             )
+
+    all_raw_cats = {it["raw_cat"] for it in items if it["raw_cat"] != ROOT_CATEGORY}
+    for it in items:
+        if it["raw_cat"] != ROOT_CATEGORY:
+            it["cat"] = _resolve_category_group(it["raw_cat"], all_raw_cats, category_groups)
+
     items.sort(key=lambda x: (x["biz_date"], x["mtime_ts"]), reverse=True)
     return items
 
@@ -179,9 +215,33 @@ def _resolve_pinned(items: list[dict[str, Any]], pinned_cfg: list[Any] | None) -
     return pinned
 
 
-def _ordered_categories(items: list[dict[str, Any]], pinned: list[dict[str, str]]) -> list[str]:
-    cats = sorted({it["cat"] for it in items if it["cat"] != ROOT_CATEGORY})
-    preferred: list[str] = []
+def _ordered_categories(
+    items: list[dict[str, Any]],
+    pinned: list[dict[str, str]],
+    root: Path | None = None,
+    *,
+    hide_daily: bool = False,
+) -> list[str]:
+    cats_set = {it["cat"] for it in items if it["cat"] != ROOT_CATEGORY}
+    merged_raw_cats = {
+        it.get("raw_cat")
+        for it in items
+        if it.get("raw_cat") and it.get("raw_cat") != it.get("cat")
+    }
+    if root and root.is_dir():
+        for entry in root.iterdir():
+            if not entry.is_dir():
+                continue
+            name = entry.name
+            if name.startswith(".") or name in {"__pycache__", "node_modules", ".git", ".venv"} or name in merged_raw_cats:
+                continue
+            cats_set.add(name)
+    if hide_daily:
+        cats_set = {c for c in cats_set if c.lower() not in {"日报", "daily"}}
+
+    cats = sorted(cats_set)
+    canonical = ["会议纪要", "Minutes", "会议转录", "Transcripts", "周报", "Weekly", "学习材料", "Study"]
+    preferred: list[str] = [c for c in canonical if c in cats]
     for p in pinned:
         c = p.get("cat", "")
         if c and c in cats and c not in preferred:
@@ -193,9 +253,9 @@ def _ordered_categories(items: list[dict[str, Any]], pinned: list[dict[str, str]
 
 
 def _scan_daily_reports(root: Path, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Discover historical daily reports under <workspace>/汇报材料/日报/."""
-    report_dir = root / "汇报材料" / "日报"
-    if not report_dir.is_dir():
+    """Discover historical daily reports under <workspace>/日报/ (with fallback to 汇报材料/日报/)."""
+    candidate_dirs = [d for d in (root / "日报", root / "汇报材料" / "日报") if d.is_dir()]
+    if not candidate_dirs:
         return []
 
     by_rel = {it["rel"].lower(): it for it in items}
@@ -238,29 +298,30 @@ def _scan_daily_reports(root: Path, items: list[dict[str, Any]]) -> list[dict[st
 
     by_date: dict[str, dict[str, Any]] = {}
     date_re = re.compile(r"^(20\d\d-\d\d-\d\d)_工作日报\.(json|html)$", re.IGNORECASE)
-    for fpath in sorted(report_dir.iterdir()):
-        if not fpath.is_file():
-            continue
-        m = date_re.match(fpath.name)
-        if not m:
-            continue
-        d_str, ext_l = m.group(1), m.group(2).lower()
-        entry = by_date.setdefault(d_str, {"date": d_str, "html_href": "", "data": None, "resolved_outputs": []})
-        if ext_l == "html":
-            rel = fpath.relative_to(root)
-            entry["html_href"] = "/".join(quote(p) for p in rel.parts)
-        elif ext_l == "json":
-            try:
-                parsed = json.loads(fpath.read_text(encoding="utf-8-sig"))
-                if isinstance(parsed, dict):
-                    entry["data"] = parsed
-                    resolved_outs = [
-                        resolve_ref(o) for o in (parsed.get("outputs") or []) if o
-                    ]
-                    resolved_outs.sort(key=lambda o: (o.get("biz_date") or d_str, o.get("label") or ""), reverse=True)
-                    entry["resolved_outputs"] = resolved_outs
-            except Exception:
+    for report_dir in candidate_dirs:
+        for fpath in sorted(report_dir.iterdir()):
+            if not fpath.is_file():
                 continue
+            m = date_re.match(fpath.name)
+            if not m:
+                continue
+            d_str, ext_l = m.group(1), m.group(2).lower()
+            entry = by_date.setdefault(d_str, {"date": d_str, "html_href": "", "data": None, "resolved_outputs": []})
+            if ext_l == "html" and not entry["html_href"]:
+                rel = fpath.relative_to(root)
+                entry["html_href"] = "/".join(quote(p) for p in rel.parts)
+            elif ext_l == "json" and entry["data"] is None:
+                try:
+                    parsed = json.loads(fpath.read_text(encoding="utf-8-sig"))
+                    if isinstance(parsed, dict):
+                        entry["data"] = parsed
+                        resolved_outs = [
+                            resolve_ref(o) for o in (parsed.get("outputs") or []) if o
+                        ]
+                        resolved_outs.sort(key=lambda o: (o.get("biz_date") or d_str, o.get("label") or ""), reverse=True)
+                        entry["resolved_outputs"] = resolved_outs
+                except Exception:
+                    continue
 
     reports = sorted(by_date.values(), key=lambda r: r["date"], reverse=True)
     return reports
@@ -281,7 +342,7 @@ def render_portal_html(
     now: dt.datetime | None = None,
 ) -> str:
     current = now or dt.datetime.now()
-    categories = _ordered_categories(items, pinned)
+    categories = _ordered_categories(items, pinned, root=root, hide_daily=bool(daily_reports))
     safe_title = html.escape(title)
     icon_svg = _load_icon_svg()
     favicon_b64 = base64.b64encode(icon_svg.encode("utf-8")).decode("ascii")
@@ -1117,6 +1178,7 @@ let state = {{
   view: "home",
   q: "",
   fileSort: "date_desc",
+  fileSource: "",
   recentSort: "date_desc",
   peopleCamp: "all",
   peopleQuery: "",
@@ -1247,7 +1309,7 @@ function catIcon(cat) {{
   if (c.includes("转录") || c.includes("transcript")) return ICONS.mic;
   if (c.includes("学习") || c.includes("study") || c.includes("doc")) return ICONS.book;
   if (c.includes("表") || c.includes("table") || c.includes("sheet")) return ICONS.table;
-  if (c.includes("汇报") || c.includes("report") || c.includes("slide")) return ICONS.slides;
+  if (c.includes("汇报") || c.includes("周报") || c.includes("weekly") || c.includes("report") || c.includes("slide")) return ICONS.slides;
   return ICONS.files;
 }}
 
@@ -1297,24 +1359,26 @@ function renderThemeBtn() {{
 }}
 
 function renderSidebar() {{
-  const navItems = [
+  const coreNav = [
     {{ id: "home", label: "首页", icon: ICONS.home, badge: "" }},
-    {{ id: "__calendar__", label: "日历", icon: ICONS.calendar, badge: String(THIS_WEEK_EVENTS.length) }},
-    ...(HAS_DAILY ? [{{ id: "__daily__", label: "工作日报", icon: ICONS.report, badge: String(PORTAL.dailyReports.length) }}] : []),
+    {{ id: "__calendar__", label: "工作日程", icon: ICONS.calendar, badge: String(THIS_WEEK_EVENTS.length) }},
     ...(HAS_PLAN ? [{{ id: "__plan__", label: "项目计划", icon: ICONS.flag, badge: String(PORTAL.majorPlan.milestones.length) }}] : []),
+    ...(HAS_DAILY ? [{{ id: "__daily__", label: "工作日报", icon: ICONS.report, badge: String(PORTAL.dailyReports.length) }}] : []),
     ...(HAS_PEOPLE ? [{{ id: "__people__", label: "人员图谱", icon: ICONS.users, badge: String(PORTAL.people.total) }}] : []),
-    ...PORTAL.categories.map(c => ({{ id: c, label: c, icon: catIcon(c), badge: String(counts[c] || 0) }})),
   ];
+  const dirNav = PORTAL.categories.map(c => ({{ id: c, label: c, icon: catIcon(c), badge: String(counts[c] || 0) }}));
   const allBtn = {{ id: "__all__", label: "全部文件", icon: ICONS.files, badge: String(PORTAL.files.length) }};
   const activeId = state.q ? "__search__" : state.view;
   const renderBtn = item => `
     <button class="nav-item ${{activeId === item.id ? "active" : ""}}" data-view="${{esc(item.id)}}" type="button">
       <span class="nav-left">${{item.icon}}<span class="truncate">${{esc(item.label)}}</span></span>
-      ${{item.badge ? `<span class="nav-badge">${{esc(item.badge)}}</span>` : ""}}
+      ${{item.badge !== "" ? `<span class="nav-badge">${{esc(item.badge)}}</span>` : ""}}
     </button>
   `;
   document.getElementById("sideNav").innerHTML =
-    navItems.map(renderBtn).join("") + `<div class="nav-sep"></div>` + renderBtn(allBtn);
+    coreNav.map(renderBtn).join("")
+    + (dirNav.length ? `<div class="nav-sep"></div>` + dirNav.map(renderBtn).join("") : "")
+    + `<div class="nav-sep"></div>` + renderBtn(allBtn);
 }}
 
 function renderActions(f) {{
@@ -1551,7 +1615,7 @@ function renderFileTable(rows) {{
         <tbody>
           ${{sorted.map(f => `
             <tr>
-              <td><span class="file-cat-pill">${{esc(f.cat)}}</span></td>
+              <td><span class="file-cat-pill">${{esc(f.raw_cat || f.cat)}}</span></td>
               <td>
                 <a class="file-link" href="${{f.href}}" target="_blank">${{esc(f.name)}}</a>
                 ${{f.sub ? `<div class="file-sub truncate">${{esc(f.sub)}}</div>` : ""}}
@@ -2262,12 +2326,28 @@ function renderMain() {{
     return;
   }}
 
-  const rows = state.view === "__all__"
+  const baseRows = state.view === "__all__"
     ? PORTAL.files
     : PORTAL.files.filter(f => f.cat === state.view);
+  const sources = Array.from(new Set(baseRows.map(f => f.raw_cat || f.cat))).sort((a, b) => a.localeCompare(b, "zh-CN"));
+  const hasMultiSources = state.view !== "__all__" && sources.length >= 2;
+  if (state.fileSource && !sources.includes(state.fileSource)) state.fileSource = "";
+  const rows = (hasMultiSources && state.fileSource)
+    ? baseRows.filter(f => (f.raw_cat || f.cat) === state.fileSource)
+    : baseRows;
+  const sourceBar = hasMultiSources ? `
+    <div class="people-toolbar">
+      <div class="seg-group">
+        <button class="seg-btn ${{state.fileSource === "" ? "active" : ""}}" type="button" data-file-src="">全部<span class="seg-cnt">${{baseRows.length}}</span></button>
+        ${{sources.map(s => {{
+          const cnt = baseRows.filter(f => (f.raw_cat || f.cat) === s).length;
+          return `<button class="seg-btn ${{state.fileSource === s ? "active" : ""}}" type="button" data-file-src="${{esc(s)}}">${{esc(s)}}<span class="seg-cnt">${{cnt}}</span></button>`;
+        }}).join("")}}
+      </div>
+    </div>` : "";
   titleEl.textContent = state.view === "__all__" ? "全部文件" : state.view;
   rightEl.innerHTML = `<span class="mtime">${{rows.length}} 个文件</span>${{renderFileSortBar()}}<button class="pmo-btn" type="button" data-jump="home">返回首页</button>`;
-  mainEl.innerHTML = renderFileTable(rows);
+  mainEl.innerHTML = sourceBar + renderFileTable(rows);
 }}
 
 function renderAll() {{
@@ -2300,6 +2380,7 @@ document.getElementById("sideNav").addEventListener("click", e => {{
   if (!btn) return;
   projPop.classList.remove("open");
   state.q = "";
+  state.fileSource = "";
   document.getElementById("search").value = "";
   state.view = btn.dataset.view;
   renderAll();
@@ -2378,6 +2459,12 @@ document.addEventListener("click", e => {{
   const planLvlBtn = e.target.closest("button[data-plan-lvl]");
   if (planLvlBtn) {{
     state.planLevel = planLvlBtn.dataset.planLvl;
+    renderMain();
+    return;
+  }}
+  const fileSrcBtn = e.target.closest("button[data-file-src]");
+  if (fileSrcBtn) {{
+    state.fileSource = fileSrcBtn.dataset.fileSrc;
     renderMain();
     return;
   }}
@@ -2572,7 +2659,8 @@ def build_portal(
         raise ValueError("Portal output filename must be a plain filename")
 
     portal_title = (title or str(portal_cfg.get("title") or "")).strip() or f"{root_path.name} 工作导航台"
-    items = scan_workspace_files(root_path, exclude_names={filename})
+    custom_groups = portal_cfg.get("category_groups") if isinstance(portal_cfg.get("category_groups"), dict) else None
+    items = scan_workspace_files(root_path, exclude_names={filename}, category_groups=custom_groups)
     pinned = _resolve_pinned(items, portal_cfg.get("pinned"))
     current = now or dt.datetime.now()
     week_start = current.date() - dt.timedelta(days=current.date().weekday())
