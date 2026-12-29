@@ -438,6 +438,35 @@ def _scan_daily_reports(root: Path, items: list[dict[str, Any]]) -> list[dict[st
                         ]
                         resolved_outs.sort(key=lambda o: (o.get("biz_date") or d_str, o.get("label") or ""), reverse=True)
                         entry["resolved_outputs"] = resolved_outs
+                        resolved_fus = []
+                        for fu in (parsed.get("followups") or []):
+                            if not isinstance(fu, dict) or not str(fu.get("message") or "").strip():
+                                continue
+                            srcs = []
+                            for s in (fu.get("sources") or []):
+                                if not isinstance(s, dict):
+                                    continue
+                                s_path = str(s.get("path") or "").strip()
+                                info = resolve_ref(s_path) if s_path else {}
+                                srcs.append(
+                                    {
+                                        "meeting": str(s.get("meeting") or "").strip(),
+                                        "time": str(s.get("time") or "").strip(),
+                                        "quote": str(s.get("quote") or "").strip(),
+                                        "href": info.get("href", ""),
+                                        "rel": info.get("rel", ""),
+                                        "ext": info.get("ext", ""),
+                                    }
+                                )
+                            resolved_fus.append(
+                                {
+                                    "recipient": str(fu.get("recipient") or "").strip(),
+                                    "channel": str(fu.get("channel") or "微信").strip(),
+                                    "message": str(fu.get("message") or "").strip(),
+                                    "sources": srcs,
+                                }
+                            )
+                        entry["resolved_followups"] = resolved_fus
                 except Exception:
                     continue
 
@@ -1238,6 +1267,26 @@ def render_portal_html(
   }}
   .cs-dual-lbl {{ display: block; font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 2px; }}
   .cs-dual-act {{ color: var(--accent-text); }}
+  .fu-list {{ display: flex; flex-direction: column; gap: 11px; }}
+  .fu-card {{ border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg-surface); }}
+  .fu-head {{
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 13px; border-bottom: 1px solid var(--border); background: var(--bg-subtle);
+  }}
+  .fu-title {{ display: inline-flex; align-items: center; gap: 8px; }}
+  .fu-msg {{
+    margin: 0; padding: 11px 14px; font-family: var(--font-sans); font-size: 13px; line-height: 1.65;
+    color: var(--text-primary); white-space: pre-wrap; word-break: break-word;
+  }}
+  .fu-sources {{
+    padding: 8px 14px 10px; border-top: 1px dashed var(--border); background: var(--bg-subtle);
+    display: flex; flex-direction: column; gap: 6px;
+  }}
+  .fu-src-hdr {{ font-size: 11px; font-weight: 600; color: var(--text-muted); }}
+  .fu-src-item {{ display: flex; flex-direction: column; gap: 2px; }}
+  .fu-src-top {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+  .fu-src-meet {{ font-size: 12px; font-weight: 500; color: var(--text-secondary); }}
+  .fu-src-quote {{ font-size: 12px; color: var(--text-muted); padding-left: 8px; border-left: 2px solid var(--border); }}
 
   /* Table Column Sorting & Minimal Arrow Button */
   th.sortable {{ cursor: pointer; user-select: none; white-space: nowrap; }}
@@ -1435,6 +1484,7 @@ const ICONS = {{
   layers: '<svg class="cs-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
   radio: '<svg class="cs-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49"/></svg>',
   spark: '<svg class="cs-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M3 12h18"/></svg>',
+  send: '<svg class="cs-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>',
 }};
 
 const IN_SHELL = Boolean(window.__HELM_SHELL__ || (window.ipc && typeof window.ipc.postMessage === "function"));
@@ -2502,6 +2552,8 @@ function renderDailyReportView() {{
   const chs = d.channels || [];
   const progs = d.project_progress || [];
   const tasks = d.tomorrow_tasks || [];
+  const followups = cur.resolved_followups || d.followups || [];
+  window.__CURRENT_DAILY_FOLLOWUPS__ = followups;
   const meets = d.tomorrow_meetings || [];
   const outs = cur.resolved_outputs || [];
 
@@ -2520,6 +2572,36 @@ function renderDailyReportView() {{
             <span class="mtime">${{esc(meta)}}</span>
           </div>`;
       }}).join("")}}
+    </section>` : "";
+
+  const followupsHtml = followups.length ? `
+    <section class="cs-sec">
+      ${{csSecHead(ICONS.send, "次日催办微信（一键复制）", `${{followups.length}} 位`)}}
+      <div class="fu-list">${{followups.map((fu, idx) => {{
+        const srcs = fu.sources || [];
+        const srcHtml = srcs.length ? `
+          <div class="fu-sources">
+            <div class="fu-src-hdr">核验依据（不随复制）</div>
+            ${{srcs.map(s => `
+              <div class="fu-src-item">
+                <div class="fu-src-top">
+                  <span class="mtime">${{esc(s.time || "")}}</span>
+                  <span class="fu-src-meet">${{esc(s.meeting || "")}}</span>
+                  ${{s.href ? `<a class="copy-btn" href="${{s.href}}" target="_blank" ${{isPreviewableExt(s.ext) && s.rel ? `data-preview-rel="${{esc(s.rel)}}"` : ""}}>查看原文</a>` : ""}}
+                </div>
+                ${{s.quote ? `<div class="fu-src-quote">“${{esc(s.quote)}}”</div>` : ""}}
+              </div>`).join("")}}
+          </div>` : "";
+        return `
+          <div class="fu-card">
+            <div class="fu-head">
+              <div class="fu-title"><strong>${{esc(fu.recipient || "")}}</strong><span class="st-badge st-info">${{esc(fu.channel || "微信")}}</span></div>
+              <button class="copy-btn teamsub-btn" type="button" data-copy-followup="${{idx}}">一键复制微信</button>
+            </div>
+            <pre class="fu-msg">${{esc(fu.message || "")}}</pre>
+            ${{srcHtml}}
+          </div>`;
+      }}).join("")}}</div>
     </section>` : "";
 
   const meetHtml = meets.length ? `
@@ -2596,7 +2678,7 @@ function renderDailyReportView() {{
         <h2 class="cs-h1">${{esc(cur.date)}} 工作日报</h2>
         ${{d.headline ? `<p class="cs-lead">${{esc(d.headline)}}</p>` : ""}}
       </header>
-      ${{tasksHtml}}${{meetHtml}}${{progHtml}}${{chHtml}}${{perfHtml}}${{outHtml}}
+      ${{tasksHtml}}${{followupsHtml}}${{meetHtml}}${{progHtml}}${{chHtml}}${{perfHtml}}${{outHtml}}
     </article>`;
 }}
 
@@ -3062,6 +3144,15 @@ document.addEventListener("click", e => {{
   }}
   if (e.target.closest("#copyPreviewTextBtn")) {{
     copyToClipboard(window.__CURRENT_PREVIEW_TEXT__ || "", `已复制全文（${{(window.__CURRENT_PREVIEW_TEXT__ || "").length}} 字）`);
+    return;
+  }}
+  const fuCopyBtn = e.target.closest("button[data-copy-followup]");
+  if (fuCopyBtn) {{
+    const list = window.__CURRENT_DAILY_FOLLOWUPS__ || [];
+    const item = list[Number(fuCopyBtn.dataset.copyFollowup)];
+    if (item && item.message) {{
+      copyToClipboard(item.message, `已复制发给 ${{item.recipient || "对方"}} 的微信`);
+    }}
     return;
   }}
   if (e.target.closest("#copyDailyPlainBtn") && window.__CURRENT_DAILY_REPORT__) {{

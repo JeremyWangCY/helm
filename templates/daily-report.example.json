@@ -81,6 +81,21 @@
       "due": "16:00"
     }
   ],
+  "followups": [
+    {
+      "recipient": "Casey（系统主责）",
+      "channel": "微信",
+      "message": "Casey 早上好，我们确认下今天要给客户的几件事：\n\n1. 剩余 2 路保险丝选型定版结果\n2. 原理图基线 v1.2 更新上传时间",
+      "sources": [
+        {
+          "meeting": "Weekly Architecture Sync",
+          "time": "2026-06-01 15:12",
+          "quote": "We will confirm the remaining 2 fuse ratings tomorrow morning and upload baseline v1.2.",
+          "path": "会议转录/Weekly_Sync_2026-06-01.md"
+        }
+      ]
+    }
+  ],
   "tomorrow_meetings": [
     {
       "time": "15:00",

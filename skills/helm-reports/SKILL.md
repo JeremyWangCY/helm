@@ -22,6 +22,34 @@ Use these four restrained visual patterns consistently:
 3. **Red-Light Two-Column Contrast (红灯双栏对照)**: For active risks in weekly reports (`risks[]`) or daily reports (`project_progress[]` with optional `action`), separate **Fact & Impact (`impact`/`detail`)** on the left from **Mitigation Action (`action`) + Owner + Due Date** on the right.
 4. **Numbered Action Checklist (`01 / 02 / 03`)**: Put concrete tasks in `tomorrow_tasks` (daily) or `next_week_plan` (weekly) with priority (`P0` / `P1` / `P2`), owner, due date/day, and optional `deliverable` acceptance criteria.
 
+## Next-Day Follow-Up Messages (`followups[]` in Daily Reports)
+
+Daily reports support a `followups` array so the user can one-click copy ready-to-send WeChat/IM follow-up messages for each engineer, paired with verifiable meeting evidence right below (excluded from clipboard copy):
+
+```json
+"followups": [
+  {
+    "recipient": "张工（系统主责）",
+    "channel": "微信",
+    "message": "张工早上好，我们确认下今天要发给客户的几件事：\n\n1. 剩余 2 路保险丝选型定版结果\n2. 原理图基线 v1.2 更新时间",
+    "sources": [
+      {
+        "meeting": "Weekly Architecture Sync",
+        "time": "2026-06-01 15:12",
+        "quote": "Verbatim quote from transcript or minutes",
+        "path": "会议转录/Weekly_Sync_2026-06-01.md"
+      }
+    ]
+  }
+]
+```
+
+### Mandatory Drafting & Traceability Rules
+
+- **Direct, equal, zero-fluff tone**: Open directly after greeting (e.g. `XX 早上好，我们确认下……`). Never use `您`, softening particles (`啦 / 哦 / 哈 / 呀`), filler preambles (`方便下午对齐`), or polite closings (`辛苦 XX / 感谢支持`).
+- **Concise numbered items**: Use `1. / 2. / 3.` bullets, stripping parenthetical explanations the recipient already knows and any tangential items.
+- **100% traceability redline**: Every follow-up point MUST include a verified `sources` entry (`meeting`, exact `time`, verbatim `quote`, and relative `path`). If no verified transcript or minutes evidence exists, **omit the item** — never fabricate commitments.
+
 ## Commands & Python API
 
 ### Daily Report (`<workspace>/日报/YYYY-MM-DD_工作日报.html/.json`)

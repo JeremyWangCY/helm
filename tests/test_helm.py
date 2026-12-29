@@ -267,7 +267,7 @@ class TestMcpServerStdio(unittest.TestCase):
 
             # 6: doctor
             doc_payload = json.loads(responses[5]["result"]["content"][0]["text"])
-            self.assertEqual(doc_payload["version"], "1.7.0")
+            self.assertEqual(doc_payload["version"], "1.7.1")
             self.assertTrue(doc_payload["workspace"]["exists"])
 
 
@@ -668,6 +668,10 @@ class TestDailyReport(unittest.TestCase):
             self.assertIn("Systems &amp; Schematic", html_text)
             self.assertIn("Confirm final fuse rating report", html_text)
             self.assertIn("已跳过", html_text)
+            self.assertIn("次日催办微信（一键复制）", html_text)
+            self.assertIn("核验依据（不随复制）", html_text)
+            self.assertIn("data-copy-followup", html_text)
+            self.assertIn("FOLLOWUP_MSGS", html_text)
 
 
 class TestMajorPlanAndDailyBoard(unittest.TestCase):
@@ -722,6 +726,7 @@ class TestMajorPlanAndDailyBoard(unittest.TestCase):
                 self.assertIn("renderPlanView", html_text)
                 self.assertIn("data-plan-prog", html_text)
                 self.assertIn("renderDailyReportView", html_text)
+                self.assertIn("data-copy-followup", html_text)
                 self.assertIn("dailyDateSelect", html_text)
                 self.assertIn("Day 2 progress summary", html_text)
                 self.assertIn("Production Try-Out", html_text)

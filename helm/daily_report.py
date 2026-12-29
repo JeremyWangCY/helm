@@ -35,6 +35,7 @@ SVG_ICONS = {
     "layers": '<svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
     "spark": '<svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M3 12h18"/><path d="m6 6 12 12"/><path d="m18 6-12 12"/></svg>',
     "file": '<svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>',
+    "send": '<svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>',
 }
 
 
@@ -252,6 +253,7 @@ def render_daily_report_html(
     channels = [c for c in (payload.get("channels") or []) if isinstance(c, dict)]
     progress = [p for p in (payload.get("project_progress") or []) if isinstance(p, dict)]
     tasks = [t for t in (payload.get("tomorrow_tasks") or []) if isinstance(t, dict)]
+    followups = [f for f in (payload.get("followups") or []) if isinstance(f, dict) and str(f.get("message") or "").strip()]
     meetings = [m for m in (payload.get("tomorrow_meetings") or []) if isinstance(m, dict)]
     outputs = [x for x in (payload.get("outputs") or []) if x]
 
@@ -261,6 +263,16 @@ def render_daily_report_html(
     )
     portal_href = linker.portal_href(portal_filename)
     plain_text_json = json.dumps(format_daily_plain_text(payload), ensure_ascii=False).replace("</", "<\\/")
+    followups_json = json.dumps(
+        [
+            {
+                "recipient": str(f.get("recipient") or "").strip(),
+                "message": str(f.get("message") or "").strip(),
+            }
+            for f in followups
+        ],
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
 
     icon_svg = _load_icon_svg()
     favicon_b64 = base64.b64encode(icon_svg.encode("utf-8")).decode("ascii")
@@ -299,6 +311,56 @@ def render_daily_report_html(
         + "".join(task_rows)
         + "</section>"
         if task_rows
+        else ""
+    )
+
+    # 1b. Next-day WeChat Follow-ups (one-click copy message only + verifiable sources)
+    fu_cards = []
+    for idx, fu in enumerate(followups):
+        recip = str(fu.get("recipient") or "").strip()
+        ch = str(fu.get("channel") or "微信").strip()
+        msg = str(fu.get("message") or "").strip()
+        srcs = [s for s in (fu.get("sources") or []) if isinstance(s, dict)]
+        src_items = []
+        for s in srcs:
+            s_path = str(s.get("path") or "").strip()
+            s_info = linker.resolve(s_path) if s_path else None
+            link_html = (
+                f'<a class="inline-file" href="{_esc(s_info["href"])}" target="_blank">查看原文</a>'
+                if s_info and s_info["href"]
+                else ""
+            )
+            src_items.append(
+                '<div class="fu-src-item">'
+                f'<div class="fu-src-top"><span class="mono muted">{_esc(s.get("time"))}</span>'
+                f'<span class="fu-src-meet">{_esc(s.get("meeting"))}</span>{link_html}</div>'
+                + (f'<div class="fu-src-quote">“{_esc(s.get("quote"))}”</div>' if s.get("quote") else "")
+                + "</div>"
+            )
+        src_block = (
+            '<div class="fu-sources"><div class="fu-src-hdr">核验依据（不随复制）</div>'
+            + "".join(src_items)
+            + "</div>"
+            if src_items
+            else ""
+        )
+        fu_cards.append(
+            '<div class="fu-card">'
+            '<div class="fu-head">'
+            f'<div class="fu-title"><span class="strong">{_esc(recip)}</span><span class="pill pill-accent">{_esc(ch)}</span></div>'
+            f'<button class="copy-btn fu-copy-btn" type="button" data-copy-followup="{idx}">一键复制微信</button>'
+            "</div>"
+            f'<pre class="fu-msg">{_esc(msg)}</pre>'
+            f"{src_block}"
+            "</div>"
+        )
+    followups_section = (
+        '<section class="sheet-sec">'
+        + _sec_head("send", "次日催办微信（一键复制）", f"{len(fu_cards)} 位")
+        + '<div class="fu-list">'
+        + "".join(fu_cards)
+        + "</div></section>"
+        if fu_cards
         else ""
     )
 
@@ -614,6 +676,29 @@ def render_daily_report_html(
   .teamsub-btn {{ border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }}
   .teamsub-btn:hover {{ background: var(--accent); color: #FFFFFF; }}
 
+  .fu-list {{ display: flex; flex-direction: column; gap: 12px; }}
+  .fu-card {{ border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg-sheet); }}
+  .fu-head {{
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 13px; border-bottom: 1px solid var(--border); background: var(--bg-subtle);
+  }}
+  .fu-title {{ display: inline-flex; align-items: center; gap: 8px; }}
+  .fu-copy-btn {{ border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }}
+  .fu-copy-btn:hover {{ background: var(--accent); color: #FFFFFF; }}
+  .fu-msg {{
+    margin: 0; padding: 12px 14px; font-family: var(--font-sans); font-size: 13px; line-height: 1.65;
+    color: var(--text-primary); white-space: pre-wrap; word-break: break-word;
+  }}
+  .fu-sources {{
+    padding: 9px 14px 11px; border-top: 1px dashed var(--border); background: var(--bg-subtle);
+    display: flex; flex-direction: column; gap: 6px;
+  }}
+  .fu-src-hdr {{ font-size: 11px; font-weight: 600; color: var(--text-muted); }}
+  .fu-src-item {{ display: flex; flex-direction: column; gap: 2px; }}
+  .fu-src-top {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+  .fu-src-meet {{ font-size: 12px; font-weight: 500; color: var(--text-secondary); }}
+  .fu-src-quote {{ font-size: 12px; color: var(--text-muted); padding-left: 8px; border-left: 2px solid var(--border); }}
+
   .toast {{
     position: fixed; right: 20px; bottom: 20px; z-index: 60;
     background: var(--text-primary); color: var(--bg-sheet);
@@ -650,6 +735,7 @@ def render_daily_report_html(
     </header>
 
     {tasks_section}
+    {followups_section}
     {meet_section}
     {prog_section}
     {ch_section}
@@ -660,6 +746,7 @@ def render_daily_report_html(
 <div class="toast" id="toast"></div>
 <script>
   const PLAIN_TEXT = {plain_text_json};
+  const FOLLOWUP_MSGS = {followups_json};
   const toastEl = document.getElementById("toast");
   function showToast(msg) {{
     toastEl.textContent = msg;
@@ -683,6 +770,14 @@ def render_daily_report_html(
     showToast(`已复制日报纯文本（${{PLAIN_TEXT.length}} 字）`);
   }});
   document.addEventListener("click", async e => {{
+    const fuBtn = e.target.closest("button[data-copy-followup]");
+    if (fuBtn) {{
+      const item = FOLLOWUP_MSGS[Number(fuBtn.dataset.copyFollowup)];
+      if (!item) return;
+      try {{ await navigator.clipboard.writeText(item.message); }} catch {{}}
+      showToast(`已复制发给 ${{item.recipient || "对方"}} 的微信`);
+      return;
+    }}
     const copyBtn = e.target.closest("button.copy-btn[data-path]");
     if (!copyBtn) return;
     try {{ await navigator.clipboard.writeText(copyBtn.dataset.path); }} catch {{}}
