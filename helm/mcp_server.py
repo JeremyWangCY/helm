@@ -20,6 +20,7 @@ from helm.config import list_projects, load_config
 from helm.connectors.email_imap import email_list_inbox, email_send, email_status
 from helm.connectors.feishu import feishu_status
 from helm.daily_report import build_daily_report
+from helm.weekly_report import build_weekly_report
 from helm.people import list_people
 from helm.plan import load_major_plan, upsert_milestone
 from helm.portal import build_portal
@@ -260,7 +261,26 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "output_dir": {
                     "type": "string",
-                    "description": "Optional output directory override; defaults to <workspace>/汇报材料/日报.",
+                    "description": "Optional output directory override; defaults to <workspace>/日报.",
+                },
+            },
+            "required": ["payload"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "helm_build_weekly_report",
+        "description": "Render a standard offline HTML weekly work report (<week>_工作周报.html + .json) in Clean Sheet format.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "payload": {
+                    "type": "object",
+                    "description": "Structured weekly report data (week, period, title, headline, redlines, next_week_plan, next_week_meetings, risks, progress, performance, outputs).",
+                },
+                "output_dir": {
+                    "type": "string",
+                    "description": "Optional output directory override; defaults to <workspace>/周报.",
                 },
             },
             "required": ["payload"],
@@ -400,6 +420,12 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]
 
     if name == "helm_build_daily_report":
         return build_daily_report(
+            args["payload"],
+            output_dir=args.get("output_dir") or None,
+        )
+
+    if name == "helm_build_weekly_report":
+        return build_weekly_report(
             args["payload"],
             output_dir=args.get("output_dir") or None,
         )

@@ -1,0 +1,114 @@
+{
+  "week": "2026-W23",
+  "period": "06/01 - 06/07",
+  "title": "2026-W23 工作周报 · 下周作战图",
+  "headline": "Model-A Concept Freeze passed ahead of baseline; next week shifts fully to Prototype Release and EP readiness.",
+  "section_titles": {
+    "redlines": "下周关键路径与硬红线（紧盯 EP 样车交付）",
+    "actions": "下周核心动作清单",
+    "meetings": "下周例会预告",
+    "risks": "本周进展与红灯风险处置",
+    "performance": "本周表现与高频错词"
+  },
+  "redlines": [
+    {
+      "code": "PR-ECR",
+      "date": "2026-06-03",
+      "days": "剩 2 天",
+      "level": "P1",
+      "short": "PR ECR 释放",
+      "name": "Model-A Prototype Release ECR Freeze",
+      "note": "Align PR-to-PPR delta list and quote sign-off",
+      "highlight": true
+    },
+    {
+      "code": "HARNESS",
+      "date": "2026-06-10",
+      "days": "剩 9 天",
+      "level": "P1",
+      "short": "低压线束到货",
+      "name": "Low-Voltage Harness Arrival Redline",
+      "note": "Protect EP build kit readiness"
+    },
+    {
+      "code": "EP",
+      "date": "2026-06-15",
+      "days": "剩 14 天",
+      "level": "P0",
+      "short": "工程样车 EP",
+      "name": "Engineering Prototype Gate",
+      "note": "Full EE hardware and software build delivery"
+    }
+  ],
+  "next_week_plan": [
+    {
+      "day": "周一 06/01",
+      "priority": "P0",
+      "title": "Collect supplier DFMEA update and schematic inline connector schedule",
+      "owner": "System Lead",
+      "deliverable": "Written email confirmation with target dates"
+    },
+    {
+      "day": "周三 06/03",
+      "priority": "P0",
+      "title": "Confirm PR ECR release package sign-off on schedule",
+      "owner": "PMO / Harness Lead",
+      "deliverable": "ECR released in PLM"
+    },
+    {
+      "day": "周五 06/05",
+      "priority": "P1",
+      "title": "Audit EP build kit readiness and review open diagnostics items",
+      "owner": "EE Coordinator",
+      "deliverable": "Updated tracker in workspace"
+    }
+  ],
+  "next_week_meetings": [
+    {
+      "time": "周一 15:00",
+      "title": "Subsystem Weekly Sync",
+      "call_as": "Alex / Taylor",
+      "focus": "Review specification v02 comments and DFMEA closure schedule"
+    },
+    {
+      "time": "周二 16:00",
+      "title": "Harness Technical Review",
+      "call_as": "Sam / Jordan",
+      "focus": "Track 3D editable data upload and PR ECR release"
+    }
+  ],
+  "risks": [
+    {
+      "module": "Harness & Connector Lead Time",
+      "status": "红灯风险",
+      "owner": "Harness Lead",
+      "due": "06/05",
+      "impact": "Connector shipping confirmation pending; could squeeze the 06/10 harness arrival redline.",
+      "action": "Confirm carrier tracking by Tuesday and pre-align backup stock with procurement."
+    }
+  ],
+  "progress": [
+    {
+      "module": "Concept Freeze Gate",
+      "status": "已完成",
+      "detail": "Model-A FC Gate formally approved ahead of schedule."
+    }
+  ],
+  "performance": {
+    "highlights": [
+      "Supported 4 bilingual technical reviews and delivered all minutes on the same day."
+    ],
+    "mistakes": [
+      {
+        "dir": "en2zh",
+        "src": "inline connector",
+        "bad": "how wires connect",
+        "ans": "线对线对接接插件",
+        "note": "Common schematic review term."
+      }
+    ]
+  },
+  "outputs": [
+    "变更日志.md"
+  ]
+}

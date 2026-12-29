@@ -11,6 +11,8 @@ from pathlib import Path
 import re
 from typing import Any
 from urllib.parse import quote
+import xml.etree.ElementTree as ET
+import zipfile
 
 from helm.config import list_projects, load_config
 from helm.people import load_people
@@ -178,6 +180,7 @@ def _resolve_pinned(items: list[dict[str, Any]], pinned_cfg: list[Any] | None) -
                 {
                     "label": label or match["name"],
                     "cat": cat or match["cat"],
+                    "rel": match["rel"],
                     "href": match["href"],
                     "abs": match["abs"],
                     "ext": match["ext"],
@@ -193,6 +196,7 @@ def _resolve_pinned(items: list[dict[str, Any]], pinned_cfg: list[Any] | None) -
             {
                 "label": Path(it["name"]).stem,
                 "cat": it["cat"],
+                "rel": it["rel"],
                 "href": it["href"],
                 "abs": it["abs"],
                 "ext": it["ext"],
@@ -215,12 +219,55 @@ def _resolve_pinned(items: list[dict[str, Any]], pinned_cfg: list[Any] | None) -
     return pinned
 
 
+def _extract_preview_text(fpath: Path, ext: str, max_chars: int = 80000) -> str:
+    """Extract clean readable text for in-app preview (DOCX / MD / TXT / JSON / CSV)."""
+    try:
+        if ext == "DOCX":
+            with zipfile.ZipFile(fpath, "r") as zf:
+                xml_bytes = zf.read("word/document.xml")
+            root = ET.fromstring(xml_bytes)
+            ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+            lines: list[str] = []
+            for para in root.findall(".//w:p", ns):
+                texts = [t.text for t in para.findall(".//w:t", ns) if t.text]
+                line = "".join(texts).strip()
+                if line:
+                    lines.append(line)
+            content = "\n\n".join(lines)
+        elif ext in {"MD", "TXT", "JSON", "CSV"}:
+            if fpath.stat().st_size > 300_000:
+                with fpath.open("r", encoding="utf-8", errors="replace") as fh:
+                    content = fh.read(max_chars) + "\n\n...(文件较大，已截断，请点击「外部程序打开」查看完整内容)"
+                return content
+            content = fpath.read_text(encoding="utf-8-sig", errors="replace")
+        else:
+            return ""
+    except Exception:
+        return ""
+    if len(content) > max_chars:
+        return content[:max_chars] + "\n\n...(内容较长，已截断，请点击「外部程序打开」查看完整内容)"
+    return content
+
+
+def _collect_previews(items: list[dict[str, Any]]) -> dict[str, str]:
+    previews: dict[str, str] = {}
+    for it in items:
+        ext = str(it.get("ext") or "").upper()
+        if ext not in {"DOCX", "MD", "TXT", "JSON", "CSV"}:
+            continue
+        text = _extract_preview_text(Path(it["abs"]), ext)
+        if text:
+            previews[it["rel"]] = text
+    return previews
+
+
 def _ordered_categories(
     items: list[dict[str, Any]],
     pinned: list[dict[str, str]],
     root: Path | None = None,
     *,
     hide_daily: bool = False,
+    hide_weekly: bool = False,
 ) -> list[str]:
     cats_set = {it["cat"] for it in items if it["cat"] != ROOT_CATEGORY}
     merged_raw_cats = {
@@ -238,9 +285,11 @@ def _ordered_categories(
             cats_set.add(name)
     if hide_daily:
         cats_set = {c for c in cats_set if c.lower() not in {"日报", "daily"}}
+    if hide_weekly:
+        cats_set = {c for c in cats_set if c.lower() not in {"周报", "weekly"}}
 
     cats = sorted(cats_set)
-    canonical = ["会议纪要", "Minutes", "会议转录", "Transcripts", "周报", "Weekly", "学习材料", "Study"]
+    canonical = ["会议转录", "Transcripts", "会议纪要", "Minutes", "学习材料", "Study"]
     preferred: list[str] = [c for c in canonical if c in cats]
     for p in pinned:
         c = p.get("cat", "")
@@ -250,6 +299,74 @@ def _ordered_categories(
     if any(it["cat"] == ROOT_CATEGORY for it in items):
         ordered.append(ROOT_CATEGORY)
     return ordered
+
+
+def _scan_weekly_reports(root: Path, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Discover historical weekly reports under <workspace>/周报/."""
+    report_dir = root / "周报"
+    if not report_dir.is_dir():
+        return []
+
+    by_rel = {it["rel"].lower(): it for it in items}
+    by_name: dict[str, dict[str, Any]] = {}
+    for it in items:
+        by_name.setdefault(it["name"].lower(), it)
+
+    def resolve_ref(ref: Any) -> dict[str, str]:
+        if isinstance(ref, dict):
+            raw_path = str(ref.get("path") or ref.get("file") or "").strip()
+            label = str(ref.get("label") or "").strip()
+            ts = str(ref.get("teamsub_session") or "").strip()
+        else:
+            raw_path = str(ref or "").strip()
+            label = ""
+            ts = ""
+        norm = raw_path.replace("\\", "/").lstrip("./")
+        matched = by_rel.get(norm.lower()) or by_name.get(Path(norm).name.lower())
+        if matched:
+            return {
+                "label": label or raw_path or matched["name"],
+                "href": matched["href"],
+                "rel": matched["rel"],
+                "abs": matched["abs"],
+                "ext": matched["ext"],
+                "teamsub_session": ts or str(matched.get("teamsub_session") or ""),
+            }
+        href = "/".join(quote(p) for p in Path(norm).parts) if norm else ""
+        ext = Path(norm).suffix.lstrip(".").upper() if norm else ""
+        abs_str = str((root / norm).resolve()) if norm else ""
+        return {
+            "label": label or raw_path,
+            "href": href,
+            "rel": norm,
+            "abs": abs_str,
+            "ext": ext,
+            "teamsub_session": ts,
+        }
+
+    by_week: dict[str, dict[str, Any]] = {}
+    week_re = re.compile(r"^(20\d\d-W\d\d)_工作周报\.(json|html)$", re.IGNORECASE)
+    for fpath in sorted(report_dir.iterdir()):
+        if not fpath.is_file():
+            continue
+        m = week_re.match(fpath.name)
+        if not m:
+            continue
+        w_str, ext_l = m.group(1).upper(), m.group(2).lower()
+        entry = by_week.setdefault(w_str, {"week": w_str, "html_href": "", "data": None, "resolved_outputs": []})
+        if ext_l == "html" and not entry["html_href"]:
+            rel = fpath.relative_to(root)
+            entry["html_href"] = "/".join(quote(p) for p in rel.parts)
+        elif ext_l == "json" and entry["data"] is None:
+            try:
+                parsed = json.loads(fpath.read_text(encoding="utf-8-sig"))
+                if isinstance(parsed, dict):
+                    entry["data"] = parsed
+                    entry["resolved_outputs"] = [resolve_ref(o) for o in (parsed.get("outputs") or []) if o]
+            except Exception:
+                continue
+
+    return sorted(by_week.values(), key=lambda r: r["week"], reverse=True)
 
 
 def _scan_daily_reports(root: Path, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -278,6 +395,7 @@ def _scan_daily_reports(root: Path, items: list[dict[str, Any]]) -> list[dict[st
             return {
                 "label": label or raw_path or matched["name"],
                 "href": matched["href"],
+                "rel": matched["rel"],
                 "abs": matched["abs"],
                 "ext": matched["ext"],
                 "biz_date": matched.get("biz_date") or matched["mtime"][:10],
@@ -339,10 +457,18 @@ def render_portal_html(
     people: dict[str, Any] | None = None,
     major_plan: dict[str, Any] | None = None,
     daily_reports: list[dict[str, Any]] | None = None,
+    weekly_reports: list[dict[str, Any]] | None = None,
+    previews: dict[str, str] | None = None,
     now: dt.datetime | None = None,
 ) -> str:
     current = now or dt.datetime.now()
-    categories = _ordered_categories(items, pinned, root=root, hide_daily=bool(daily_reports))
+    categories = _ordered_categories(
+        items,
+        pinned,
+        root=root,
+        hide_daily=bool(daily_reports),
+        hide_weekly=bool(weekly_reports),
+    )
     safe_title = html.escape(title)
     icon_svg = _load_icon_svg()
     favicon_b64 = base64.b64encode(icon_svg.encode("utf-8")).decode("ascii")
@@ -375,6 +501,8 @@ def render_portal_html(
             "people": people or {"exists": False, "title": "人员图谱", "updated_at": "", "total": 0, "camps": []},
             "majorPlan": major_plan or {"exists": False, "project_code": "", "title": "项目主计划", "updated_at": "", "milestones": [], "summary": {"total": 0, "completed": 0, "in_progress": 0, "delayed": 0, "next_p0": None, "upcoming": []}},
             "dailyReports": daily_reports or [],
+            "weeklyReports": weekly_reports or [],
+            "previews": previews or {},
             "pinned": pinned,
             "categories": categories,
             "files": items,
@@ -1067,6 +1195,125 @@ def render_portal_html(
   .dr-stack {{ display: flex; flex-direction: column; gap: 8px; }}
   .dr-iframe {{ width: 100%; height: 76vh; border: 0; border-radius: 10px; background: var(--bg-surface); }}
 
+  /* Clean Sheet (Daily & Weekly Reports in Portal) */
+  .cs-sheet {{
+    max-width: 960px; width: 100%; margin: 0 auto;
+    background: var(--bg-surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 22px 26px; box-shadow: var(--shadow-card);
+  }}
+  .cs-head {{ padding-bottom: 14px; border-bottom: 1px solid var(--border); }}
+  .cs-kicker {{ display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }}
+  .cs-h1 {{ margin: 0; font-size: 18px; font-weight: 700; color: var(--text-primary); }}
+  .cs-lead {{ margin: 5px 0 0; font-size: 13px; color: var(--text-secondary); }}
+  .cs-sec {{ padding: 15px 0; border-bottom: 1px solid var(--border); }}
+  .cs-sec:last-child {{ border-bottom: 0; padding-bottom: 0; }}
+  .cs-sec-head {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }}
+  .cs-sec-title {{
+    margin: 0; font-size: 14px; font-weight: 700; color: var(--text-primary);
+    display: inline-flex; align-items: center; gap: 8px;
+  }}
+  .cs-bar {{ width: 3px; height: 14px; border-radius: 2px; background: var(--accent); flex-shrink: 0; }}
+  .cs-ico, .cs-sec-title svg {{ width: 15px; height: 15px; color: var(--text-muted); flex-shrink: 0; }}
+  .cs-row {{ padding: 8px 0; border-top: 1px solid var(--border); }}
+  .cs-row:first-of-type {{ border-top: 0; padding-top: 2px; }}
+  .cs-task-grid {{ display: grid; grid-template-columns: 24px 40px minmax(0, 1fr) auto; gap: 10px; align-items: baseline; }}
+  .cs-red-grid {{ display: grid; grid-template-columns: 88px minmax(0, 1fr) auto; gap: 12px; align-items: baseline; }}
+  .cs-meta-grid {{ display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 12px; align-items: baseline; }}
+  .cs-ch-grid {{ display: grid; grid-template-columns: 74px minmax(0, 1fr) auto; gap: 12px; align-items: baseline; }}
+  .cs-num {{ font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted); font-weight: 600; }}
+  .cs-cp-strip {{ display: flex; align-items: stretch; gap: 8px; margin-bottom: 11px; flex-wrap: wrap; }}
+  .cs-cp-node {{
+    flex: 1 1 145px; min-width: 0; padding: 9px 11px; border-radius: 9px;
+    background: var(--bg-subtle); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 2px;
+  }}
+  .cs-cp-node.hot {{ border-color: var(--accent); background: var(--accent-soft); }}
+  .cs-cp-top {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; }}
+  .cs-cp-code {{ font-size: 13px; font-weight: 700; color: var(--text-primary); }}
+  .cs-cp-sub {{ font-size: 11.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+  .cs-cp-arrow {{ align-self: center; color: var(--text-muted); font-weight: 600; flex-shrink: 0; }}
+  .cs-dual {{
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 6px;
+    padding: 8px 10px; border-radius: 8px; background: var(--bg-subtle);
+  }}
+  .cs-dual-lbl {{ display: block; font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 2px; }}
+  .cs-dual-act {{ color: var(--accent-text); }}
+
+  /* Table Column Sorting & Minimal Arrow Button */
+  th.sortable {{ cursor: pointer; user-select: none; white-space: nowrap; }}
+  th.sortable:hover {{ color: var(--accent-text); }}
+  .sort-ind {{ font-family: var(--font-mono); font-size: 11px; margin-left: 3px; opacity: 0.45; }}
+  th.sortable.sort-active {{ color: var(--accent-text); }}
+  th.sortable.sort-active .sort-ind {{ opacity: 1; color: var(--accent-text); }}
+  .sort-arrow-btn {{
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 28px; height: 28px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--bg-surface); color: var(--text-secondary); cursor: pointer;
+    font-family: var(--font-mono); font-size: 12px; font-weight: 700;
+  }}
+  .sort-arrow-btn:hover {{ border-color: var(--accent); color: var(--accent-text); }}
+
+  /* Trash button (Desktop Shell only) */
+  .trash-btn {{
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 24px; height: 24px; padding: 0; border-radius: 6px;
+    border: 1px solid transparent; background: transparent; color: var(--text-muted); cursor: pointer;
+  }}
+  .trash-btn svg {{ width: 13px; height: 13px; }}
+  .trash-btn:hover {{ border-color: rgba(239,68,68,0.35); background: var(--err-bg); color: var(--err-fg); }}
+
+  /* In-App File Preview Modal */
+  .preview-card {{
+    width: min(1060px, 94vw); height: min(86vh, 860px);
+    background: var(--bg-surface); border: 1px solid var(--border); border-radius: 14px;
+    box-shadow: var(--shadow-float); display: flex; flex-direction: column; overflow: hidden;
+  }}
+  .preview-head {{
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--bg-subtle);
+  }}
+  .preview-title-wrap {{ display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }}
+  .preview-title {{ font-size: 13.5px; font-weight: 700; color: var(--text-primary); }}
+  .preview-body {{ flex: 1; min-height: 0; overflow: auto; background: var(--bg-surface); }}
+  .preview-iframe {{ width: 100%; height: 100%; border: 0; display: block; background: #FFFFFF; }}
+  .preview-img-wrap {{ width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; padding: 18px; background: var(--bg-subtle); }}
+  .preview-img {{ max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }}
+  .preview-text {{
+    margin: 0; padding: 20px 24px; font-family: var(--font-sans); font-size: 13px; line-height: 1.7;
+    color: var(--text-primary); white-space: pre-wrap; word-break: break-word;
+  }}
+  .preview-text.mono-view {{ font-family: var(--font-mono); font-size: 12px; line-height: 1.55; }}
+
+  /* Trash Confirm Dialog */
+  .confirm-card {{
+    width: min(440px, 92vw); background: var(--bg-surface); border: 1px solid var(--border);
+    border-radius: 14px; box-shadow: var(--shadow-float); padding: 20px 22px;
+    display: flex; flex-direction: column; gap: 12px;
+  }}
+  .confirm-title {{ margin: 0; font-size: 15px; font-weight: 700; color: var(--text-primary); }}
+  .confirm-path {{
+    padding: 8px 10px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border);
+    font-family: var(--font-mono); font-size: 11.5px; color: var(--text-secondary); word-break: break-all;
+  }}
+  .confirm-note {{ font-size: 12.5px; color: var(--text-secondary); margin: 0; }}
+  .confirm-actions {{ display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 4px; }}
+  .btn-danger {{
+    border: 1px solid var(--err-fg); background: var(--err-fg); color: #FFFFFF;
+    border-radius: 8px; height: 32px; padding: 0 13px; font-size: 12.5px; font-weight: 600;
+    font-family: inherit; cursor: pointer;
+  }}
+  .btn-danger:hover {{ opacity: 0.9; }}
+
+  /* Global Toast */
+  .portal-toast {{
+    position: fixed; right: 20px; bottom: 20px; z-index: 90;
+    background: var(--text-primary); color: var(--bg-surface);
+    padding: 8px 14px; border-radius: 8px; font-size: 12px; font-weight: 500;
+    box-shadow: var(--shadow-float); opacity: 0; transform: translateY(6px);
+    pointer-events: none; transition: opacity 0.16s ease, transform 0.16s ease;
+  }}
+  .portal-toast.show {{ opacity: 1; transform: translateY(0); }}
+
   @media (max-width: 1180px) {{
     .p0-grid {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
     .dr-ch-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
@@ -1153,6 +1400,16 @@ def render_portal_html(
   <div class="modal-card" id="briefModalCard"></div>
 </div>
 
+<div class="modal-backdrop" id="previewModal" role="dialog" aria-modal="true">
+  <div class="preview-card" id="previewModalCard"></div>
+</div>
+
+<div class="modal-backdrop" id="trashModal" role="dialog" aria-modal="true">
+  <div class="confirm-card" id="trashModalCard"></div>
+</div>
+
+<div class="portal-toast" id="portalToast"></div>
+
 <script>
 const PORTAL = {data_json};
 
@@ -1172,14 +1429,52 @@ const ICONS = {{
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
   moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
   sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>',
+  check: '<svg class="cs-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
+  alert: '<svg class="cs-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>',
+  layers: '<svg class="cs-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
+  radio: '<svg class="cs-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49"/></svg>',
+  spark: '<svg class="cs-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M3 12h18"/></svg>',
 }};
+
+const IN_SHELL = Boolean(window.__HELM_SHELL__ || (window.ipc && typeof window.ipc.postMessage === "function"));
+const PREVIEW_IFRAME_EXTS = new Set(["HTML", "HTM", "PDF"]);
+const PREVIEW_IMG_EXTS = new Set(["PNG", "JPG", "JPEG", "WEBP", "SVG", "GIF"]);
+const PREVIEW_TEXT_EXTS = new Set(["DOCX", "MD", "TXT", "JSON", "CSV"]);
+
+function isPreviewableExt(ext) {{
+  const u = String(ext || "").toUpperCase();
+  return PREVIEW_IFRAME_EXTS.has(u) || PREVIEW_IMG_EXTS.has(u) || PREVIEW_TEXT_EXTS.has(u);
+}}
+
+function showToast(msg) {{
+  const el = document.getElementById("portalToast");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove("show"), 1800);
+}}
+
+async function copyToClipboard(text, toastMsg) {{
+  try {{ await navigator.clipboard.writeText(String(text || "")); }} catch {{}}
+  showToast(toastMsg || "已复制");
+}}
+
+function postShellMsg(msg) {{
+  try {{
+    if (window.ipc && typeof window.ipc.postMessage === "function") window.ipc.postMessage(msg);
+    else if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(msg);
+  }} catch {{}}
+}}
 
 let state = {{
   view: "home",
   q: "",
-  fileSort: "date_desc",
+  fileSortCol: "date",
+  fileSortDir: "desc",
   fileSource: "",
-  recentSort: "date_desc",
+  recentSortDir: "desc",
   peopleCamp: "all",
   peopleQuery: "",
   calMode: "week",
@@ -1187,13 +1482,17 @@ let state = {{
   planLevel: "",
   planQuery: "",
   planProgram: (PORTAL.majorPlan && PORTAL.majorPlan.default_program) || ((PORTAL.majorPlan && PORTAL.majorPlan.programs && PORTAL.majorPlan.programs[0]) || ""),
-  planSort: "date_asc",
+  planSortCol: "forecast",
+  planSortDir: "asc",
   dailyDate: (PORTAL.dailyReports && PORTAL.dailyReports.length) ? PORTAL.dailyReports[0].date : "",
-  dailySort: "date_desc",
+  dailySortDir: "desc",
+  weeklyWeek: (PORTAL.weeklyReports && PORTAL.weeklyReports.length) ? PORTAL.weeklyReports[0].week : "",
+  weeklySortDir: "desc",
 }};
 const HAS_PEOPLE = Boolean(PORTAL.people && PORTAL.people.total > 0);
 const HAS_PLAN = Boolean(PORTAL.majorPlan && PORTAL.majorPlan.milestones && PORTAL.majorPlan.milestones.length > 0);
 const HAS_DAILY = Boolean(PORTAL.dailyReports && PORTAL.dailyReports.length > 0);
+const HAS_WEEKLY = Boolean(PORTAL.weeklyReports && PORTAL.weeklyReports.length > 0);
 const WEEKDAYS_ZH = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
 function parseIso(iso) {{
@@ -1317,8 +1616,13 @@ function findCategory(keywords) {{
   return PORTAL.categories.find(c => keywords.some(k => c.toLowerCase().includes(k))) || "";
 }}
 
-const counts = {{}};
-PORTAL.files.forEach(f => {{ counts[f.cat] = (counts[f.cat] || 0) + 1; }});
+function computeCounts() {{
+  const map = {{}};
+  PORTAL.files.forEach(f => {{ map[f.cat] = (map[f.cat] || 0) + 1; }});
+  return map;
+}}
+
+let counts = computeCounts();
 
 const minutesCat = findCategory(["纪要", "minute"]);
 const transcriptCat = findCategory(["转录", "transcript"]);
@@ -1359,11 +1663,13 @@ function renderThemeBtn() {{
 }}
 
 function renderSidebar() {{
+  counts = computeCounts();
   const coreNav = [
     {{ id: "home", label: "首页", icon: ICONS.home, badge: "" }},
     {{ id: "__calendar__", label: "工作日程", icon: ICONS.calendar, badge: String(THIS_WEEK_EVENTS.length) }},
     ...(HAS_PLAN ? [{{ id: "__plan__", label: "项目计划", icon: ICONS.flag, badge: String(PORTAL.majorPlan.milestones.length) }}] : []),
     ...(HAS_DAILY ? [{{ id: "__daily__", label: "工作日报", icon: ICONS.report, badge: String(PORTAL.dailyReports.length) }}] : []),
+    ...(HAS_WEEKLY ? [{{ id: "__weekly__", label: "工作周报", icon: ICONS.slides, badge: String(PORTAL.weeklyReports.length) }}] : []),
     ...(HAS_PEOPLE ? [{{ id: "__people__", label: "人员图谱", icon: ICONS.users, badge: String(PORTAL.people.total) }}] : []),
   ];
   const dirNav = PORTAL.categories.map(c => ({{ id: c, label: c, icon: catIcon(c), badge: String(counts[c] || 0) }}));
@@ -1385,7 +1691,10 @@ function renderActions(f) {{
   const ts = f.teamsub_session
     ? `<a class="copy-btn teamsub-btn" href="teamsub://open?session=${{encodeURIComponent(f.teamsub_session)}}">TeamsSub</a>`
     : "";
-  return `<span class="actions">${{ts}}<button class="copy-btn" type="button" data-path="${{esc(f.abs)}}">复制路径</button></span>`;
+  const trash = IN_SHELL && f.rel
+    ? `<button class="trash-btn" type="button" data-trash-rel="${{esc(f.rel)}}" title="移入回收站">${{ICONS.trash}}</button>`
+    : "";
+  return `<span class="actions">${{ts}}<button class="copy-btn" type="button" data-path="${{esc(f.abs)}}">复制路径</button>${{trash}}</span>`;
 }}
 
 function pickHighlightEvent() {{
@@ -1428,7 +1737,7 @@ function renderHome() {{
 
   const pinnedHtml = (PORTAL.pinned || []).length
     ? `<div class="pin-grid">${{PORTAL.pinned.map(p => `
-        <a class="quick-tile" href="${{p.href}}" target="_blank">
+        <a class="quick-tile" href="${{p.href}}" target="_blank" ${{isPreviewableExt(p.ext) && p.rel ? `data-preview-rel="${{esc(p.rel)}}"` : ""}}>
           <div class="quick-main">
             <div class="quick-label truncate">${{esc(p.label)}}</div>
             <div class="quick-cat truncate">${{esc(p.cat)}}</div>
@@ -1438,7 +1747,7 @@ function renderHome() {{
       `).join("")}}</div>`
     : `<div class="empty">暂无置顶快捷文件</div>`;
 
-  const recentSorted = sortFiles(PORTAL.files, state.recentSort);
+  const recentSorted = sortFiles(PORTAL.files, "date", state.recentSortDir);
   const recentFiles = recentSorted.slice(0, 6);
   const recentHtml = recentFiles.length
     ? `<div class="file-list">${{recentFiles.map(f => `
@@ -1446,7 +1755,7 @@ function renderHome() {{
           <div class="file-main">
             <span class="file-cat-pill">${{esc(f.cat)}}</span>
             <div class="file-name-wrap">
-              <a class="file-link" href="${{f.href}}" target="_blank" title="${{esc(f.name)}}">${{esc(f.name)}}</a>
+              <a class="file-link" href="${{f.href}}" target="_blank" ${{isPreviewableExt(f.ext) ? `data-preview-rel="${{esc(f.rel)}}"` : ""}} title="${{esc(f.name)}}">${{esc(f.name)}}</a>
               ${{f.sub ? `<div class="file-sub truncate">${{esc(f.sub)}}</div>` : ""}}
             </div>
           </div>
@@ -1546,10 +1855,7 @@ function renderHome() {{
             <h2 class="sec-title">最近更新</h2>
             <span class="sec-count">${{recentFiles.length}}</span>
           </div>
-          <div class="seg-group sm">
-            <button class="seg-btn ${{state.recentSort === "date_desc" ? "active" : ""}}" type="button" data-recent-sort="date_desc">最新在前</button>
-            <button class="seg-btn ${{state.recentSort === "date_asc" ? "active" : ""}}" type="button" data-recent-sort="date_asc">最早在前</button>
-          </div>
+          <button class="sort-arrow-btn" type="button" data-toggle-recent-sort="1" title="${{state.recentSortDir === "desc" ? "当前：最新在前，点击切换最早在前" : "当前：最早在前，点击切换最新在前"}}">${{state.recentSortDir === "desc" ? "↓" : "↑"}}</button>
         </div>
         ${{recentHtml}}
       </section>
@@ -1572,43 +1878,39 @@ function renderHome() {{
   `;
 }}
 
-function sortFiles(list, mode) {{
+function sortFiles(list, col, dir) {{
   const arr = list.slice();
-  if (mode === "date_asc") {{
-    arr.sort((a, b) => (a.biz_date || "").localeCompare(b.biz_date || "") || (a.mtime_ts - b.mtime_ts) || a.name.localeCompare(b.name));
-  }} else if (mode === "name_asc") {{
-    arr.sort((a, b) => a.name.localeCompare(b.name, "zh-CN") || (b.mtime_ts - a.mtime_ts));
+  const mult = dir === "asc" ? 1 : -1;
+  if (col === "name") {{
+    arr.sort((a, b) => mult * a.name.localeCompare(b.name, "zh-CN") || (b.mtime_ts - a.mtime_ts));
+  }} else if (col === "ext") {{
+    arr.sort((a, b) => mult * (a.ext || "").localeCompare(b.ext || "") || a.name.localeCompare(b.name, "zh-CN"));
   }} else {{
-    arr.sort((a, b) => (b.biz_date || "").localeCompare(a.biz_date || "") || (b.mtime_ts - a.mtime_ts) || a.name.localeCompare(b.name));
+    arr.sort((a, b) => mult * ((a.biz_date || "").localeCompare(b.biz_date || "") || (a.mtime_ts - b.mtime_ts)) || a.name.localeCompare(b.name, "zh-CN"));
   }}
   return arr;
 }}
 
-function renderFileSortBar() {{
-  return `
-    <div class="seg-group sm">
-      <button class="seg-btn ${{state.fileSort === "date_desc" ? "active" : ""}}" type="button" data-file-sort="date_desc">最新日期</button>
-      <button class="seg-btn ${{state.fileSort === "date_asc" ? "active" : ""}}" type="button" data-file-sort="date_asc">最早日期</button>
-      <button class="seg-btn ${{state.fileSort === "name_asc" ? "active" : ""}}" type="button" data-file-sort="name_asc">按名称</button>
-    </div>
-  `;
+function sortInd(activeCol, activeDir, col) {{
+  if (activeCol !== col) return `<span class="sort-ind">↕</span>`;
+  return `<span class="sort-ind">${{activeDir === "asc" ? "↑" : "↓"}}</span>`;
 }}
 
 function renderFileTable(rows) {{
-  const sorted = sortFiles(rows, state.fileSort);
+  const sorted = sortFiles(rows, state.fileSortCol, state.fileSortDir);
   if (!sorted.length) {{
     return `<section class="card"><div class="empty">无匹配文件</div></section>`;
   }}
-  const dateArrow = state.fileSort === "date_asc" ? " ↑" : (state.fileSort === "date_desc" ? " ↓" : "");
+  const thCls = col => `sortable${{state.fileSortCol === col ? " sort-active" : ""}}`;
   return `
     <section class="card table-card">
       <table>
         <thead>
           <tr>
             <th style="width:12%">分类</th>
-            <th style="width:45%">文件与目录</th>
-            <th style="width:8%">类型</th>
-            <th class="sortable" style="width:17%" data-toggle-file-date="1">日期${{dateArrow}}</th>
+            <th class="${{thCls("name")}}" style="width:45%" data-file-col="name">名称${{sortInd(state.fileSortCol, state.fileSortDir, "name")}}</th>
+            <th class="${{thCls("ext")}}" style="width:8%" data-file-col="ext">类型${{sortInd(state.fileSortCol, state.fileSortDir, "ext")}}</th>
+            <th class="${{thCls("date")}}" style="width:17%" data-file-col="date">日期${{sortInd(state.fileSortCol, state.fileSortDir, "date")}}</th>
             <th style="width:18%">操作</th>
           </tr>
         </thead>
@@ -1617,7 +1919,7 @@ function renderFileTable(rows) {{
             <tr>
               <td><span class="file-cat-pill">${{esc(f.raw_cat || f.cat)}}</span></td>
               <td>
-                <a class="file-link" href="${{f.href}}" target="_blank">${{esc(f.name)}}</a>
+                <a class="file-link" href="${{f.href}}" target="_blank" ${{isPreviewableExt(f.ext) ? `data-preview-rel="${{esc(f.rel)}}"` : ""}}>${{esc(f.name)}}</a>
                 ${{f.sub ? `<div class="file-sub truncate">${{esc(f.sub)}}</div>` : ""}}
               </td>
               <td><span class="ext ext-${{esc(f.ext)}}">${{esc(f.ext)}}</span></td>
@@ -1998,14 +2300,17 @@ function renderPlanView() {{
     return `${{m.program}} ${{m.code}} ${{m.name}} ${{m.phase}} ${{m.status}} ${{m.notes}}`.toLowerCase().includes(q);
   }});
   const lvlRank = l => (l === "P0" ? 0 : (l === "P1" ? 1 : 2));
+  const stRank = s => (s === "延期风险" ? 0 : (s === "进行中" ? 1 : (s === "未开始" ? 2 : 3)));
   const effDate = m => m.forecast_date || m.baseline_date || "9999-99-99";
-  if (state.planSort === "date_desc") {{
-    rows.sort((a, b) => effDate(b).localeCompare(effDate(a)) || lvlRank(a.level) - lvlRank(b.level));
-  }} else if (state.planSort === "level") {{
-    rows.sort((a, b) => lvlRank(a.level) - lvlRank(b.level) || effDate(a).localeCompare(effDate(b)));
-  }} else {{
-    rows.sort((a, b) => effDate(a).localeCompare(effDate(b)) || lvlRank(a.level) - lvlRank(b.level));
-  }}
+  const mult = state.planSortDir === "desc" ? -1 : 1;
+  rows.sort((a, b) => {{
+    if (state.planSortCol === "level") return mult * (lvlRank(a.level) - lvlRank(b.level)) || effDate(a).localeCompare(effDate(b));
+    if (state.planSortCol === "baseline") return mult * (a.baseline_date || "9999-99-99").localeCompare(b.baseline_date || "9999-99-99") || lvlRank(a.level) - lvlRank(b.level);
+    if (state.planSortCol === "delay") return mult * (Number(a.delay_days || 0) - Number(b.delay_days || 0)) || effDate(a).localeCompare(effDate(b));
+    if (state.planSortCol === "status") return mult * (stRank(a.status) - stRank(b.status)) || effDate(a).localeCompare(effDate(b));
+    return mult * effDate(a).localeCompare(effDate(b)) || lvlRank(a.level) - lvlRank(b.level);
+  }});
+  window.__CURRENT_PLAN_ROWS__ = rows;
 
   const progBar = programs.length ? `
     <div class="seg-group">
@@ -2046,10 +2351,7 @@ function renderPlanView() {{
   const segBtns = [["", "全部"], ["P0", "P0 门点"], ["P1", "P1 关键"], ["P2", "P2 工作"]].map(([val, lbl]) =>
     `<button class="seg-btn ${{state.planLevel === val ? "active" : ""}}" type="button" data-plan-lvl="${{val}}">${{lbl}}</button>`
   ).join("");
-  const sortBtns = [["date_asc", "最近到期"], ["date_desc", "最晚到期"], ["level", "按等级"]].map(([val, lbl]) =>
-    `<button class="seg-btn ${{state.planSort === val ? "active" : ""}}" type="button" data-plan-sort="${{val}}">${{lbl}}</button>`
-  ).join("");
-  const planArrow = state.planSort === "date_desc" ? " ↓" : (state.planSort === "date_asc" ? " ↑" : "");
+  const pThCls = col => `sortable${{state.planSortCol === col ? " sort-active" : ""}}`;
 
   const tbody = rows.length ? rows.map(m => `
     <tr>
@@ -2083,7 +2385,7 @@ function renderPlanView() {{
         <input class="people-search" id="planSearch" type="search" value="${{esc(state.planQuery)}}" placeholder="搜车型 / 代号 / 节点名称 / 阶段 / 备注..." autocomplete="off" />
         <div class="dr-select-group">
           <div class="seg-group">${{segBtns}}</div>
-          <div class="seg-group">${{sortBtns}}</div>
+          <button class="pmo-btn" type="button" id="copyPlanSummaryBtn">复制门点摘要</button>
         </div>
       </div>
     </section>
@@ -2092,14 +2394,14 @@ function renderPlanView() {{
         <thead>
           <tr>
             <th style="width:9%">车型</th>
-            <th style="width:8%">等级</th>
+            <th class="${{pThCls("level")}}" style="width:8%" data-plan-col="level">等级${{sortInd(state.planSortCol, state.planSortDir, "level")}}</th>
             <th style="width:9%">代号</th>
             <th style="width:32%">节点名称与说明</th>
             <th style="width:9%">阶段</th>
-            <th style="width:10%">基线日期</th>
-            <th class="sortable" style="width:10%" data-toggle-plan-date="1">预测日期${{planArrow}}</th>
-            <th style="width:6%">偏差</th>
-            <th style="width:7%">状态</th>
+            <th class="${{pThCls("baseline")}}" style="width:10%" data-plan-col="baseline">基线日期${{sortInd(state.planSortCol, state.planSortDir, "baseline")}}</th>
+            <th class="${{pThCls("forecast")}}" style="width:10%" data-plan-col="forecast">预测日期${{sortInd(state.planSortCol, state.planSortDir, "forecast")}}</th>
+            <th class="${{pThCls("delay")}}" style="width:6%" data-plan-col="delay">偏差${{sortInd(state.planSortCol, state.planSortDir, "delay")}}</th>
+            <th class="${{pThCls("status")}}" style="width:7%" data-plan-col="status">状态${{sortInd(state.planSortCol, state.planSortDir, "status")}}</th>
           </tr>
         </thead>
         <tbody>${{tbody}}</tbody>
@@ -2110,12 +2412,49 @@ function renderPlanView() {{
 
 function getOrderedDailyReports() {{
   const arr = (PORTAL.dailyReports || []).slice();
-  if (state.dailySort === "date_asc") {{
+  if (state.dailySortDir === "asc") {{
     arr.sort((a, b) => a.date.localeCompare(b.date));
   }} else {{
     arr.sort((a, b) => b.date.localeCompare(a.date));
   }}
   return arr;
+}}
+
+function formatDailyPlainText(cur) {{
+  const d = cur.data || {{}};
+  const lines = [`【${{cur.date}} 工作日报】`];
+  if (d.headline) lines.push(`总览：${{d.headline}}`);
+  const tasks = d.tomorrow_tasks || [];
+  if (tasks.length) {{
+    lines.push("", "一、明日及后续待办");
+    tasks.forEach((t, i) => {{
+      const meta = [t.owner, t.due].filter(Boolean).join(" · ");
+      lines.push(`${{String(i + 1).padStart(2, "0")}}. [${{(t.priority || "P1").toUpperCase()}}] ${{t.title}}${{meta ? `（${{meta}}）` : ""}}`);
+    }});
+  }}
+  const progs = d.project_progress || [];
+  if (progs.length) {{
+    lines.push("", "二、分模块项目进度");
+    progs.forEach(p => lines.push(`- [${{p.status || "推进中"}}] ${{p.module}}：${{p.detail}}`));
+  }}
+  const meets = d.tomorrow_meetings || [];
+  if (meets.length) {{
+    lines.push("", "三、明日会议预览");
+    meets.forEach(m => lines.push(`- ${{m.time}} ${{m.title}}${{m.call_as ? `｜称呼：${{m.call_as}}` : ""}}${{m.focus ? `｜${{m.focus}}` : ""}}`));
+  }}
+  const perf = d.performance || {{}};
+  const hls = perf.highlights || [];
+  const mks = perf.mistakes || [];
+  if (hls.length || mks.length) {{
+    lines.push("", "四、今日表现与复盘");
+    hls.forEach(h => lines.push(`- ${{h}}`));
+    mks.forEach(m => lines.push(`- 错词：${{m.src}} → ${{m.ans}}`));
+  }}
+  return lines.join("\\n");
+}}
+
+function csSecHead(iconHtml, title, countText) {{
+  return `<div class="cs-sec-head"><h2 class="cs-sec-title"><span class="cs-bar"></span>${{iconHtml}}<span>${{esc(title)}}</span></h2><span class="mtime">${{esc(countText)}}</span></div>`;
 }}
 
 function renderDailyReportView() {{
@@ -2124,7 +2463,8 @@ function renderDailyReportView() {{
   let curIdx = list.findIndex(r => r.date === state.dailyDate);
   if (curIdx < 0) {{ curIdx = 0; state.dailyDate = list[0].date; }}
   const cur = list[curIdx];
-  const isDesc = state.dailySort !== "date_asc";
+  window.__CURRENT_DAILY_REPORT__ = cur;
+  const isDesc = state.dailySortDir !== "asc";
   const hasPrev = isDesc ? (curIdx < list.length - 1) : (curIdx > 0);
   const hasNext = isDesc ? (curIdx > 0) : (curIdx < list.length - 1);
 
@@ -2139,12 +2479,10 @@ function renderDailyReportView() {{
         <button class="pmo-btn" type="button" data-dr-step="prev" ${{hasPrev ? "" : "disabled style='opacity:.45;cursor:not-allowed'"}}>‹ 前一天</button>
         <select class="dr-select" id="dailyDateSelect">${{opts}}</select>
         <button class="pmo-btn" type="button" data-dr-step="next" ${{hasNext ? "" : "disabled style='opacity:.45;cursor:not-allowed'"}}>后一天 ›</button>
-        <div class="seg-group sm">
-          <button class="seg-btn ${{isDesc ? "active" : ""}}" type="button" data-daily-sort="date_desc">最新优先</button>
-          <button class="seg-btn ${{!isDesc ? "active" : ""}}" type="button" data-daily-sort="date_asc">最早优先</button>
-        </div>
+        <button class="sort-arrow-btn" type="button" data-toggle-daily-sort="1" title="${{isDesc ? "当前：最新优先，点击切换最早优先" : "当前：最早优先，点击切换最新优先"}}">${{isDesc ? "↓" : "↑"}}</button>
       </div>
       <div class="dr-select-group">
+        ${{cur.data ? `<button class="pmo-btn" type="button" id="copyDailyPlainBtn">复制纯文本</button>` : ""}}
         ${{cur.html_href ? `<a class="pmo-btn" href="${{cur.html_href}}" target="_blank">独立网页打开</a>` : ""}}
       </div>
     </div>
@@ -2167,104 +2505,397 @@ function renderDailyReportView() {{
   const meets = d.tomorrow_meetings || [];
   const outs = cur.resolved_outputs || [];
 
-  const headlineHtml = d.headline ? `<div class="dr-headline">${{esc(d.headline)}}</div>` : "";
-
-  const chHtml = chs.length ? `
-    <section class="card">
-      <div class="sec-head"><div class="sec-title-wrap"><h2 class="sec-title">四通道动态</h2><span class="sec-count">${{chs.length}}</span></div></div>
-      <div class="dr-ch-grid">${{chs.map(c => {{
-        const ok = String(c.status || "ok").toLowerCase() === "ok";
-        return `
-          <div class="dr-box">
-            <div class="dr-box-top">
-              <strong style="font-size:12.5px">${{esc(c.name)}}</strong>
-              <span class="st-badge ${{ok ? "st-ok" : "st-warn"}}">${{ok ? "已扫描" : "已跳过"}}</span>
-            </div>
-            ${{c.note ? `<div class="dr-note">${{esc(c.note)}}</div>` : ""}}
-            ${{(c.items && c.items.length) ? `<ul class="dr-ul">${{c.items.map(x => `<li>${{esc(x)}}</li>`).join("")}}</ul>` : ""}}
-          </div>`;
-      }}).join("")}}</div>
-    </section>` : "";
-
-  const perfHtml = (hls.length || mks.length) ? `
-    <section class="card">
-      <div class="sec-head"><div class="sec-title-wrap"><h2 class="sec-title">今日表现与会议复盘</h2><span class="sec-count">${{hls.length}} 亮点 · ${{mks.length}} 错题</span></div></div>
-      ${{hls.length ? `<ul class="dr-ul" style="margin-top:0">${{hls.map(h => `<li>${{esc(h)}}</li>`).join("")}}</ul>` : ""}}
-      ${{(hls.length && mks.length) ? `<div class="section-divider"></div>` : ""}}
-      ${{mks.length ? `<div class="dr-stack">${{mks.map(m => `
-        <div class="dr-box">
-          <div class="dr-box-top">
-            <span class="st-badge st-info">${{m.dir === "zh2en" ? "中→英" : "英→中"}}</span>
-            <strong style="font-size:12.5px;flex:1">${{esc(m.src)}}</strong>
-          </div>
-          ${{m.bad ? `<div class="dr-bad">误：${{esc(m.bad)}}</div>` : ""}}
-          ${{m.ans ? `<div class="dr-ans">正：${{esc(m.ans)}}</div>` : ""}}
-          ${{m.note ? `<div class="dr-note">${{esc(m.note)}}</div>` : ""}}
-        </div>`).join("")}}</div>` : ""}}
-    </section>` : "";
-
   const tasksHtml = tasks.length ? `
-    <section class="card">
-      <div class="sec-head"><div class="sec-title-wrap"><h2 class="sec-title">明日及后续待办</h2><span class="sec-count">${{tasks.length}}</span></div></div>
-      <div class="dr-stack">${{tasks.map(t => {{
+    <section class="cs-sec">
+      ${{csSecHead(ICONS.check, "明日及后续待办", `${{tasks.length}} 项`)}}
+      ${{tasks.map((t, i) => {{
         const pr = String(t.priority || "P1").toUpperCase();
         const cls = pr === "P0" ? "lvl-p0" : (pr === "P1" ? "lvl-p1" : "st-info");
         const meta = [t.owner, t.due].filter(Boolean).join(" · ");
         return `
-          <div class="rel-row">
-            <div class="sched-left"><span class="lvl-badge ${{cls}}">${{esc(pr)}}</span><span style="font-size:12.5px;font-weight:500">${{esc(t.title)}}</span></div>
-            ${{meta ? `<span class="mtime">${{esc(meta)}}</span>` : ""}}
+          <div class="cs-row cs-task-grid">
+            <span class="cs-num">${{String(i + 1).padStart(2, "0")}}</span>
+            <span class="lvl-badge ${{cls}}">${{esc(pr)}}</span>
+            <div style="font-weight:500">${{esc(t.title)}}</div>
+            <span class="mtime">${{esc(meta)}}</span>
           </div>`;
-      }}).join("")}}</div>
+      }}).join("")}}
+    </section>` : "";
+
+  const meetHtml = meets.length ? `
+    <section class="cs-sec">
+      ${{csSecHead(ICONS.calendar, "明日会议预览", `${{meets.length}} 场`)}}
+      ${{meets.map(m => `
+        <div class="cs-row cs-meta-grid">
+          <span class="mono" style="color:var(--accent-text);font-weight:600">${{esc(m.time)}}</span>
+          <div><strong>${{esc(m.title)}}</strong>${{m.call_as ? ` <span class="mtime">（${{esc(m.call_as)}}）</span>` : ""}}${{m.focus ? ` — <span style="color:var(--text-secondary)">${{esc(m.focus)}}</span>` : ""}}</div>
+        </div>`).join("")}}
     </section>` : "";
 
   const progHtml = progs.length ? `
-    <section class="card">
-      <div class="sec-head"><div class="sec-title-wrap"><h2 class="sec-title">分模块项目进度</h2><span class="sec-count">${{progs.length}}</span></div></div>
-      <div class="dr-stack">${{progs.map(p => {{
+    <section class="cs-sec">
+      ${{csSecHead(ICONS.layers, "分模块项目进度", `${{progs.length}} 项`)}}
+      ${{progs.map(p => {{
         const st = String(p.status || "");
         const stL = st.toLowerCase();
         const cls = (stL.includes("风险") || stL.includes("阻塞") || stL.includes("risk")) ? "st-risk" : ((stL.includes("闭环") || stL.includes("完成") || stL.includes("正常")) ? "st-ok" : "st-info");
         return `
-          <div class="dr-box">
-            <div class="dr-box-top"><strong style="font-size:12.5px">${{esc(p.module)}}</strong>${{st ? `<span class="st-badge ${{cls}}">${{esc(st)}}</span>` : ""}}</div>
-            <div class="dr-note">${{esc(p.detail)}}</div>
+          <div class="cs-row cs-meta-grid">
+            <span><span class="st-badge ${{cls}}">${{esc(st || "推进中")}}</span></span>
+            <div><strong>${{esc(p.module)}}</strong> — <span style="color:var(--text-secondary)">${{esc(p.detail)}}</span></div>
           </div>`;
-      }}).join("")}}</div>
+      }}).join("")}}
     </section>` : "";
 
-  const meetHtml = meets.length ? `
-    <section class="card">
-      <div class="sec-head"><div class="sec-title-wrap"><h2 class="sec-title">明日会议预览</h2><span class="sec-count">${{meets.length}}</span></div></div>
-      <div class="dr-stack">${{meets.map(m => `
-        <div class="dr-box">
-          <div class="dr-box-top"><span class="st-badge st-info mono">${{esc(m.time)}}</span><strong style="font-size:12.5px;flex:1">${{esc(m.title)}}</strong></div>
-          ${{m.call_as ? `<div class="dr-note">参会称呼：${{esc(m.call_as)}}</div>` : ""}}
-          ${{m.focus ? `<div class="dr-note">${{esc(m.focus)}}</div>` : ""}}
-        </div>`).join("")}}</div>
+  const chHtml = chs.length ? `
+    <section class="cs-sec">
+      ${{csSecHead(ICONS.radio, "四通道动态", `${{chs.length}} 通道`)}}
+      ${{chs.map(c => {{
+        const ok = String(c.status || "ok").toLowerCase() === "ok";
+        const detail = (c.items && c.items.length) ? c.items.join("；") : (c.note || "");
+        return `
+          <div class="cs-row cs-ch-grid">
+            <strong>${{esc(c.name)}}</strong>
+            <div style="color:var(--text-secondary)">${{esc(detail)}}</div>
+            <span class="st-badge ${{ok ? "st-ok" : "st-warn"}}">${{ok ? "已扫描" : "已跳过"}}</span>
+          </div>`;
+      }}).join("")}}
+    </section>` : "";
+
+  const perfHtml = (hls.length || mks.length) ? `
+    <section class="cs-sec">
+      ${{csSecHead(ICONS.spark, "今日表现与会议复盘", `${{hls.length}} 亮点 · ${{mks.length}} 错词`)}}
+      ${{hls.length ? `<ul class="dr-ul" style="margin:0 0 10px">${{hls.map(h => `<li>${{esc(h)}}</li>`).join("")}}</ul>` : ""}}
+      ${{mks.map(m => `
+        <div class="cs-row cs-meta-grid">
+          <span><span class="st-badge st-info">${{m.dir === "zh2en" ? "中→英" : "英→中"}}</span></span>
+          <div><strong>${{esc(m.src)}}</strong>${{m.bad ? ` <span class="dr-bad">[误: ${{esc(m.bad)}}]</span>` : ""}}${{m.ans ? ` → <span class="dr-ans">${{esc(m.ans)}}</span>` : ""}}</div>
+        </div>`).join("")}}
     </section>` : "";
 
   const outHtml = outs.length ? `
-    <section class="card">
-      <div class="sec-head"><div class="sec-title-wrap"><h2 class="sec-title">今日产出与留档</h2><span class="sec-count">${{outs.length}}</span></div></div>
-      <div class="dr-stack">${{outs.map(o => `
-        <div class="rel-row">
+    <section class="cs-sec">
+      ${{csSecHead(ICONS.minutes, "今日产出与留档", `${{outs.length}} 份`)}}
+      ${{outs.map(o => `
+        <div class="cs-row" style="display:flex;align-items:center;justify-content:space-between;gap:10px">
           <div class="sched-left">
             ${{o.ext ? `<span class="ext ext-${{esc(o.ext)}}">${{esc(o.ext)}}</span>` : ""}}
-            <a class="file-link truncate" href="${{o.href}}" target="_blank">${{esc(o.label)}}</a>
+            <a class="file-link truncate" href="${{o.href}}" target="_blank" ${{isPreviewableExt(o.ext) && o.rel ? `data-preview-rel="${{esc(o.rel)}}"` : ""}}>${{esc(o.label)}}</a>
           </div>
           <span class="actions">
             ${{o.teamsub_session ? `<a class="copy-btn teamsub-btn" href="teamsub://open?session=${{encodeURIComponent(o.teamsub_session)}}">TeamsSub</a>` : ""}}
             ${{o.abs ? `<button class="copy-btn" type="button" data-path="${{esc(o.abs)}}">复制路径</button>` : ""}}
           </span>
-        </div>`).join("")}}</div>
+        </div>`).join("")}}
     </section>` : "";
 
-  return toolbar + headlineHtml + chHtml
-    + ((perfHtml || tasksHtml) ? `<div class="dr-grid-2">${{perfHtml}}${{tasksHtml}}</div>` : "")
-    + ((progHtml || meetHtml) ? `<div class="dr-grid-2">${{progHtml}}${{meetHtml}}</div>` : "")
-    + outHtml;
+  return toolbar + `
+    <article class="cs-sheet">
+      <header class="cs-head">
+        <div class="cs-kicker"><span class="st-badge st-info">工作日报</span><span class="mtime">${{esc(cur.date)}}</span></div>
+        <h2 class="cs-h1">${{esc(cur.date)}} 工作日报</h2>
+        ${{d.headline ? `<p class="cs-lead">${{esc(d.headline)}}</p>` : ""}}
+      </header>
+      ${{tasksHtml}}${{meetHtml}}${{progHtml}}${{chHtml}}${{perfHtml}}${{outHtml}}
+    </article>`;
 }}
+
+function getOrderedWeeklyReports() {{
+  const arr = (PORTAL.weeklyReports || []).slice();
+  if (state.weeklySortDir === "asc") {{
+    arr.sort((a, b) => a.week.localeCompare(b.week));
+  }} else {{
+    arr.sort((a, b) => b.week.localeCompare(a.week));
+  }}
+  return arr;
+}}
+
+function formatWeeklyPlainText(cur) {{
+  const d = cur.data || {{}};
+  const title = d.title || `${{cur.week}} 工作周报`;
+  const lines = [`【${{title}}】${{d.period ? ` (${{d.period}})` : ""}}`];
+  if (d.headline) lines.push(`总览：${{d.headline}}`);
+  const redlines = d.redlines || [];
+  if (redlines.length) {{
+    lines.push("", "一、下周门点与硬红线");
+    redlines.forEach(r => lines.push(`- ${{r.date}}${{r.days ? `（${{r.days}}）` : ""}} [${{(r.level || "P1").toUpperCase()}}] ${{r.code || ""}} ${{r.name}}：${{r.note || ""}}`));
+  }}
+  const actions = d.next_week_plan || [];
+  if (actions.length) {{
+    lines.push("", "二、下周核心动作");
+    actions.forEach((a, i) => {{
+      const meta = [a.day, a.owner].filter(Boolean).join(" · ");
+      lines.push(`${{String(i + 1).padStart(2, "0")}}. [${{(a.priority || "P1").toUpperCase()}}] ${{a.title}}${{meta ? `（${{meta}}）` : ""}}`);
+    }});
+  }}
+  const meets = d.next_week_meetings || [];
+  if (meets.length) {{
+    lines.push("", "三、下周会议预告");
+    meets.forEach(m => lines.push(`- ${{m.time}} ${{m.title}}${{m.call_as ? `｜称呼：${{m.call_as}}` : ""}}${{m.focus ? `｜${{m.focus}}` : ""}}`));
+  }}
+  const risks = d.risks || [];
+  if (risks.length) {{
+    lines.push("", "四、红灯风险与处置");
+    risks.forEach(r => lines.push(`- [${{r.status || "关注风险"}}] ${{r.module}}：影响=${{r.impact}}｜处置=${{r.action}}`));
+  }}
+  const progs = d.progress || [];
+  if (progs.length) {{
+    lines.push("", "五、本周模块进展");
+    progs.forEach(p => lines.push(`- [${{p.status || ""}}] ${{p.module}}：${{p.detail}}`));
+  }}
+  return lines.join("\\n");
+}}
+
+function renderWeeklyReportView() {{
+  const list = getOrderedWeeklyReports();
+  if (!list.length) return `<section class="card"><div class="empty">暂无历史工作周报</div></section>`;
+  let curIdx = list.findIndex(r => r.week === state.weeklyWeek);
+  if (curIdx < 0) {{ curIdx = 0; state.weeklyWeek = list[0].week; }}
+  const cur = list[curIdx];
+  window.__CURRENT_WEEKLY_REPORT__ = cur;
+  const isDesc = state.weeklySortDir !== "asc";
+  const hasPrev = isDesc ? (curIdx < list.length - 1) : (curIdx > 0);
+  const hasNext = isDesc ? (curIdx > 0) : (curIdx < list.length - 1);
+
+  const opts = list.map(r => {{
+    const hl = r.data && r.data.headline ? ` · ${{r.data.headline.slice(0, 26)}}` : "";
+    return `<option value="${{esc(r.week)}}" ${{r.week === cur.week ? "selected" : ""}}>${{esc(r.week)}}${{esc(hl)}}</option>`;
+  }}).join("");
+
+  const toolbar = `
+    <div class="dr-toolbar">
+      <div class="dr-select-group">
+        <button class="pmo-btn" type="button" data-wr-step="prev" ${{hasPrev ? "" : "disabled style='opacity:.45;cursor:not-allowed'"}}>‹ 上一周</button>
+        <select class="dr-select" id="weeklySelect">${{opts}}</select>
+        <button class="pmo-btn" type="button" data-wr-step="next" ${{hasNext ? "" : "disabled style='opacity:.45;cursor:not-allowed'"}}>下一周 ›</button>
+        <button class="sort-arrow-btn" type="button" data-toggle-weekly-sort="1" title="${{isDesc ? "当前：最新优先，点击切换最早优先" : "当前：最早优先，点击切换最新优先"}}">${{isDesc ? "↓" : "↑"}}</button>
+      </div>
+      <div class="dr-select-group">
+        ${{cur.data ? `<button class="pmo-btn" type="button" id="copyWeeklyPlainBtn">复制纯文本</button>` : ""}}
+        ${{cur.html_href ? `<a class="pmo-btn" href="${{cur.html_href}}" target="_blank">独立网页打开</a>` : ""}}
+      </div>
+    </div>
+  `;
+
+  if (!cur.data) {{
+    const frame = cur.html_href
+      ? `<section class="card" style="padding:8px"><iframe class="dr-iframe" src="${{cur.html_href}}" title="${{esc(cur.week)}} 工作周报"></iframe></section>`
+      : `<section class="card"><div class="empty">该周次无可用周报内容</div></section>`;
+    return toolbar + frame;
+  }}
+
+  const d = cur.data;
+  const stitles = d.section_titles || {{}};
+  const redlines = d.redlines || [];
+  const actions = d.next_week_plan || [];
+  const meets = d.next_week_meetings || [];
+  const risks = d.risks || [];
+  const progs = d.progress || [];
+  const perf = d.performance || {{}};
+  const hls = perf.highlights || [];
+  const mks = perf.mistakes || [];
+  const outs = cur.resolved_outputs || [];
+
+  const cpStrip = redlines.length ? `
+    <div class="cs-cp-strip">${{redlines.map((r, i) => `
+      <div class="cs-cp-node ${{(r.highlight || i === 0) ? "hot" : ""}}">
+        <div class="cs-cp-top"><span class="mtime">${{esc(r.date)}}</span><span class="mono" style="color:var(--accent-text);font-weight:700">${{esc(r.days || "")}}</span></div>
+        <div class="cs-cp-code">${{esc(r.code || r.name)}}</div>
+        <div class="cs-cp-sub">${{esc(r.short || r.name)}}</div>
+      </div>`).join('<span class="cs-cp-arrow">→</span>')}}</div>` : "";
+
+  const redHtml = redlines.length ? `
+    <section class="cs-sec">
+      ${{csSecHead(ICONS.flag, stitles.redlines || "下周门点与关键路径", `${{redlines.length}} 节点`)}}
+      ${{cpStrip}}
+      ${{redlines.map(r => {{
+        const lvl = String(r.level || "P1").toUpperCase();
+        const cls = lvl === "P0" ? "lvl-p0" : "lvl-p1";
+        return `
+          <div class="cs-row cs-red-grid">
+            <span class="mono" style="font-weight:600">${{esc(r.date)}}</span>
+            <div><strong>${{esc(r.name)}}</strong>${{r.note ? ` <span style="color:var(--text-secondary)">· ${{esc(r.note)}}</span>` : ""}}</div>
+            <span class="lvl-badge ${{cls}}">${{esc(r.days || lvl)}}</span>
+          </div>`;
+      }}).join("")}}
+    </section>` : "";
+
+  const actHtml = actions.length ? `
+    <section class="cs-sec">
+      ${{csSecHead(ICONS.check, stitles.actions || "下周核心动作清单", `${{actions.length}} 项`)}}
+      ${{actions.map((a, i) => {{
+        const pr = String(a.priority || "P1").toUpperCase();
+        const cls = pr === "P0" ? "lvl-p0" : (pr === "P1" ? "lvl-p1" : "st-info");
+        const meta = [a.day, a.owner].filter(Boolean).join(" · ");
+        return `
+          <div class="cs-row cs-task-grid">
+            <span class="cs-num">${{String(i + 1).padStart(2, "0")}}</span>
+            <span class="lvl-badge ${{cls}}">${{esc(pr)}}</span>
+            <div><div style="font-weight:500">${{esc(a.title)}}</div>${{a.deliverable ? `<div class="file-sub">验收：${{esc(a.deliverable)}}</div>` : ""}}</div>
+            <span class="mtime">${{esc(meta)}}</span>
+          </div>`;
+      }}).join("")}}
+    </section>` : "";
+
+  const meetHtml = meets.length ? `
+    <section class="cs-sec">
+      ${{csSecHead(ICONS.calendar, stitles.meetings || "下周会议预告", `${{meets.length}} 场`)}}
+      ${{meets.map(m => `
+        <div class="cs-row cs-meta-grid">
+          <span class="mono" style="color:var(--accent-text);font-weight:600">${{esc(m.time)}}</span>
+          <div><strong>${{esc(m.title)}}</strong>${{m.call_as ? ` <span class="mtime">（${{esc(m.call_as)}}）</span>` : ""}}${{m.focus ? ` — <span style="color:var(--text-secondary)">${{esc(m.focus)}}</span>` : ""}}</div>
+        </div>`).join("")}}
+    </section>` : "";
+
+  const riskHtml = (risks.length || progs.length) ? `
+    <section class="cs-sec">
+      ${{csSecHead(ICONS.alert, stitles.risks || "本周进展与红灯处置", `${{risks.length}} 风险 · ${{progs.length}} 进展`)}}
+      ${{risks.map(r => `
+        <div class="cs-row">
+          <div class="dr-box-top">
+            <strong>${{esc(r.module)}}</strong>
+            <span class="dr-select-group"><span class="st-badge st-risk">${{esc(r.status || "红灯风险")}}</span><span class="mtime">${{esc([r.owner, r.due].filter(Boolean).join(" · "))}}</span></span>
+          </div>
+          <div class="cs-dual">
+            <div><span class="cs-dual-lbl">事实与影响</span><div style="color:var(--text-secondary)">${{esc(r.impact)}}</div></div>
+            <div><span class="cs-dual-lbl cs-dual-act">处置动作</span><div style="color:var(--text-secondary)">${{esc(r.action)}}</div></div>
+          </div>
+        </div>`).join("")}}
+      ${{progs.map(p => {{
+        const st = String(p.status || "正常推进");
+        const cls = (st.includes("完成") || st.includes("正常")) ? "st-ok" : "st-info";
+        return `
+          <div class="cs-row cs-meta-grid">
+            <span><span class="st-badge ${{cls}}">${{esc(st)}}</span></span>
+            <div><strong>${{esc(p.module)}}</strong> — <span style="color:var(--text-secondary)">${{esc(p.detail)}}</span></div>
+          </div>`;
+      }}).join("")}}
+    </section>` : "";
+
+  const perfHtml = (hls.length || mks.length) ? `
+    <section class="cs-sec">
+      ${{csSecHead(ICONS.spark, stitles.performance || "本周表现与高频错词", `${{hls.length}} 亮点 · ${{mks.length}} 错词`)}}
+      ${{hls.length ? `<ul class="dr-ul" style="margin:0 0 10px">${{hls.map(h => `<li>${{esc(h)}}</li>`).join("")}}</ul>` : ""}}
+      ${{mks.map(m => `
+        <div class="cs-row cs-meta-grid">
+          <span><span class="st-badge st-info">${{m.dir === "zh2en" ? "中→英" : "英→中"}}</span></span>
+          <div><strong>${{esc(m.src)}}</strong>${{m.bad ? ` <span class="dr-bad">[误: ${{esc(m.bad)}}]</span>` : ""}}${{m.ans ? ` → <span class="dr-ans">${{esc(m.ans)}}</span>` : ""}}</div>
+        </div>`).join("")}}
+    </section>` : "";
+
+  const outHtml = outs.length ? `
+    <section class="cs-sec">
+      ${{csSecHead(ICONS.minutes, "本周核心产出与留档", `${{outs.length}} 份`)}}
+      ${{outs.map(o => `
+        <div class="cs-row" style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+          <div class="sched-left">
+            ${{o.ext ? `<span class="ext ext-${{esc(o.ext)}}">${{esc(o.ext)}}</span>` : ""}}
+            <a class="file-link truncate" href="${{o.href}}" target="_blank" ${{isPreviewableExt(o.ext) && o.rel ? `data-preview-rel="${{esc(o.rel)}}"` : ""}}>${{esc(o.label)}}</a>
+          </div>
+          <span class="actions">
+            ${{o.abs ? `<button class="copy-btn" type="button" data-path="${{esc(o.abs)}}">复制路径</button>` : ""}}
+          </span>
+        </div>`).join("")}}
+    </section>` : "";
+
+  return toolbar + `
+    <article class="cs-sheet">
+      <header class="cs-head">
+        <div class="cs-kicker"><span class="st-badge st-info">工作周报</span><span class="mtime">${{esc(cur.week)}}${{d.period ? ` · ${{esc(d.period)}}` : ""}}</span></div>
+        <h2 class="cs-h1">${{esc(d.title || `${{cur.week}} 工作周报`)}}</h2>
+        ${{d.headline ? `<p class="cs-lead">${{esc(d.headline)}}</p>` : ""}}
+      </header>
+      ${{redHtml}}${{actHtml}}${{meetHtml}}${{riskHtml}}${{perfHtml}}${{outHtml}}
+    </article>`;
+}}
+
+function openPreviewModal(rel) {{
+  const f = PORTAL.files.find(x => x.rel === rel);
+  if (!f) return;
+  const ext = String(f.ext || "").toUpperCase();
+  const modal = document.getElementById("previewModal");
+  const card = document.getElementById("previewModalCard");
+  let bodyHtml = "";
+  let copyText = "";
+
+  if (PREVIEW_IFRAME_EXTS.has(ext)) {{
+    bodyHtml = `<iframe class="preview-iframe" src="${{f.href}}" title="${{esc(f.name)}}"></iframe>`;
+  }} else if (PREVIEW_IMG_EXTS.has(ext)) {{
+    bodyHtml = `<div class="preview-img-wrap"><img class="preview-img" src="${{f.href}}" alt="${{esc(f.name)}}" /></div>`;
+  }} else if (PREVIEW_TEXT_EXTS.has(ext)) {{
+    copyText = (PORTAL.previews && PORTAL.previews[f.rel]) || "";
+    const monoCls = (ext === "JSON" || ext === "CSV") ? " mono-view" : "";
+    bodyHtml = `<pre class="preview-text${{monoCls}}" id="previewTextBody">${{esc(copyText || "未能加载内置文本预览，请点击右上角「外部程序打开」。")}}</pre>`;
+  }} else {{
+    return;
+  }}
+
+  window.__CURRENT_PREVIEW_TEXT__ = copyText;
+  const extOpenBtn = IN_SHELL
+    ? `<button class="pmo-btn" type="button" data-open-external="${{esc(f.abs)}}">外部程序打开</button>`
+    : `<a class="pmo-btn" href="${{f.href}}" target="_blank">新标签打开</a>`;
+
+  card.innerHTML = `
+    <div class="preview-head">
+      <div class="preview-title-wrap">
+        <span class="ext ext-${{esc(ext)}}">${{esc(ext)}}</span>
+        <span class="preview-title truncate" title="${{esc(f.rel)}}">${{esc(f.name)}}</span>
+      </div>
+      <div class="actions">
+        ${{copyText ? `<button class="pmo-btn" type="button" id="copyPreviewTextBtn">复制全文</button>` : ""}}
+        <button class="pmo-btn" type="button" data-path="${{esc(f.abs)}}">复制路径</button>
+        ${{extOpenBtn}}
+        <button class="pmo-btn" type="button" id="closePreviewBtn">关闭</button>
+      </div>
+    </div>
+    <div class="preview-body">${{bodyHtml}}</div>
+  `;
+  modal.classList.add("open");
+}}
+
+function closePreviewModal() {{
+  const modal = document.getElementById("previewModal");
+  if (modal) {{
+    modal.classList.remove("open");
+    document.getElementById("previewModalCard").innerHTML = "";
+  }}
+}}
+
+let pendingTrashRel = "";
+function openTrashModal(rel) {{
+  const f = PORTAL.files.find(x => x.rel === rel);
+  if (!f) return;
+  pendingTrashRel = rel;
+  const modal = document.getElementById("trashModal");
+  document.getElementById("trashModalCard").innerHTML = `
+    <h3 class="confirm-title">确认移入 Windows 回收站？</h3>
+    <div class="confirm-path">${{esc(f.rel)}}</div>
+    <p class="confirm-note">文件 <strong>${{esc(f.name)}}</strong> 将安全移入系统回收站，可随时还原，不会永久删除。</p>
+    <div class="confirm-actions">
+      <button class="pmo-btn" type="button" id="cancelTrashBtn">取消</button>
+      <button class="btn-danger" type="button" id="confirmTrashBtn">确认移入回收站</button>
+    </div>
+  `;
+  modal.classList.add("open");
+}}
+
+function closeTrashModal() {{
+  pendingTrashRel = "";
+  const modal = document.getElementById("trashModal");
+  if (modal) modal.classList.remove("open");
+}}
+
+window.__helmOnTrashResult = function(ok, rel) {{
+  closeTrashModal();
+  if (ok) {{
+    PORTAL.files = PORTAL.files.filter(f => f.rel !== rel);
+    if (PORTAL.previews) delete PORTAL.previews[rel];
+    renderAll();
+    showToast("已移入 Windows 回收站");
+  }} else {{
+    showToast("移入回收站失败，请检查文件是否被占用");
+  }}
+}};
 
 function renderMain() {{
   const titleEl = document.getElementById("pageTitle");
@@ -2277,7 +2908,7 @@ function renderMain() {{
     );
     const pHits = searchPeople(state.q);
     titleEl.textContent = `搜索结果 · 文件 ${{rows.length}} · 人员 ${{pHits.length}}`;
-    rightEl.innerHTML = `${{renderFileSortBar()}}<button class="pmo-btn" type="button" id="clearSearchBtn">清空搜索</button>`;
+    rightEl.innerHTML = `<button class="pmo-btn" type="button" id="clearSearchBtn">清空搜索</button>`;
     const peopleBlock = pHits.length
       ? `<section class="card">
           <div class="sec-head">
@@ -2292,7 +2923,7 @@ function renderMain() {{
   }}
 
   if (state.view === "__calendar__") {{
-    titleEl.textContent = "日历";
+    titleEl.textContent = "工作日程";
     rightEl.innerHTML = `<span class="mtime">本周 ${{THIS_WEEK_EVENTS.length}} 场例会</span><button class="pmo-btn" type="button" data-jump="home">返回首页</button>`;
     mainEl.innerHTML = renderCalendarView();
     return;
@@ -2302,6 +2933,13 @@ function renderMain() {{
     titleEl.textContent = `工作日报 · ${{state.dailyDate || PORTAL.dailyReports[0].date}}`;
     rightEl.innerHTML = `<span class="mtime">共 ${{PORTAL.dailyReports.length}} 篇日报</span><button class="pmo-btn" type="button" data-jump="home">返回首页</button>`;
     mainEl.innerHTML = renderDailyReportView();
+    return;
+  }}
+
+  if (state.view === "__weekly__" && HAS_WEEKLY) {{
+    titleEl.textContent = `工作周报 · ${{state.weeklyWeek || PORTAL.weeklyReports[0].week}}`;
+    rightEl.innerHTML = `<span class="mtime">共 ${{PORTAL.weeklyReports.length}} 篇周报</span><button class="pmo-btn" type="button" data-jump="home">返回首页</button>`;
+    mainEl.innerHTML = renderWeeklyReportView();
     return;
   }}
 
@@ -2346,7 +2984,7 @@ function renderMain() {{
       </div>
     </div>` : "";
   titleEl.textContent = state.view === "__all__" ? "全部文件" : state.view;
-  rightEl.innerHTML = `<span class="mtime">${{rows.length}} 个文件</span>${{renderFileSortBar()}}<button class="pmo-btn" type="button" data-jump="home">返回首页</button>`;
+  rightEl.innerHTML = `<span class="mtime">${{rows.length}} 个文件</span><button class="pmo-btn" type="button" data-jump="home">返回首页</button>`;
   mainEl.innerHTML = sourceBar + renderFileTable(rows);
 }}
 
@@ -2392,6 +3030,55 @@ document.addEventListener("click", e => {{
   }}
   if (e.target.id === "briefModal" || e.target.closest("#closeBriefBtn")) {{
     closeBriefModal();
+    return;
+  }}
+  if (e.target.id === "previewModal" || e.target.closest("#closePreviewBtn")) {{
+    closePreviewModal();
+    return;
+  }}
+  if (e.target.id === "trashModal" || e.target.closest("#cancelTrashBtn")) {{
+    closeTrashModal();
+    return;
+  }}
+  if (e.target.closest("#confirmTrashBtn") && pendingTrashRel) {{
+    postShellMsg(`file:trash:${{pendingTrashRel}}`);
+    return;
+  }}
+  const previewLink = e.target.closest("[data-preview-rel]");
+  if (previewLink && !e.ctrlKey && !e.metaKey && !e.shiftKey) {{
+    e.preventDefault();
+    openPreviewModal(previewLink.dataset.previewRel);
+    return;
+  }}
+  const extBtn = e.target.closest("[data-open-external]");
+  if (extBtn) {{
+    postShellMsg(`open:external:${{extBtn.dataset.openExternal}}`);
+    return;
+  }}
+  const trashBtn = e.target.closest("button[data-trash-rel]");
+  if (trashBtn) {{
+    openTrashModal(trashBtn.dataset.trashRel);
+    return;
+  }}
+  if (e.target.closest("#copyPreviewTextBtn")) {{
+    copyToClipboard(window.__CURRENT_PREVIEW_TEXT__ || "", `已复制全文（${{(window.__CURRENT_PREVIEW_TEXT__ || "").length}} 字）`);
+    return;
+  }}
+  if (e.target.closest("#copyDailyPlainBtn") && window.__CURRENT_DAILY_REPORT__) {{
+    const txt = formatDailyPlainText(window.__CURRENT_DAILY_REPORT__);
+    copyToClipboard(txt, `已复制日报纯文本（${{txt.length}} 字）`);
+    return;
+  }}
+  if (e.target.closest("#copyWeeklyPlainBtn") && window.__CURRENT_WEEKLY_REPORT__) {{
+    const txt = formatWeeklyPlainText(window.__CURRENT_WEEKLY_REPORT__);
+    copyToClipboard(txt, `已复制周报纯文本（${{txt.length}} 字）`);
+    return;
+  }}
+  if (e.target.closest("#copyPlanSummaryBtn")) {{
+    const rows = window.__CURRENT_PLAN_ROWS__ || [];
+    const lines = [`【${{PORTAL.majorPlan.title || "项目计划"}}${{state.planProgram ? ` · ${{state.planProgram}}` : ""}}】`];
+    rows.forEach(m => lines.push(`- [${{m.level}}] ${{m.program ? `${{m.program}} ` : ""}}${{m.code}} ${{m.name}}｜预测：${{m.forecast_date || m.baseline_date || "-"}}｜${{m.status || ""}}`));
+    copyToClipboard(lines.join("\\n"), `已复制 ${{rows.length}} 条门点摘要`);
     return;
   }}
   const openEv = e.target.closest("[data-open-ev]");
@@ -2468,37 +3155,42 @@ document.addEventListener("click", e => {{
     renderMain();
     return;
   }}
-  const fileSortBtn = e.target.closest("button[data-file-sort]");
-  if (fileSortBtn) {{
-    state.fileSort = fileSortBtn.dataset.fileSort;
+  const fileColTh = e.target.closest("th[data-file-col]");
+  if (fileColTh) {{
+    const col = fileColTh.dataset.fileCol;
+    if (state.fileSortCol === col) {{
+      state.fileSortDir = state.fileSortDir === "asc" ? "desc" : "asc";
+    }} else {{
+      state.fileSortCol = col;
+      state.fileSortDir = col === "date" ? "desc" : "asc";
+    }}
     renderMain();
     return;
   }}
-  if (e.target.closest("[data-toggle-file-date]")) {{
-    state.fileSort = state.fileSort === "date_desc" ? "date_asc" : "date_desc";
+  if (e.target.closest("[data-toggle-recent-sort]")) {{
+    state.recentSortDir = state.recentSortDir === "desc" ? "asc" : "desc";
     renderMain();
     return;
   }}
-  const recentSortBtn = e.target.closest("button[data-recent-sort]");
-  if (recentSortBtn) {{
-    state.recentSort = recentSortBtn.dataset.recentSort;
+  const planColTh = e.target.closest("th[data-plan-col]");
+  if (planColTh) {{
+    const col = planColTh.dataset.planCol;
+    if (state.planSortCol === col) {{
+      state.planSortDir = state.planSortDir === "asc" ? "desc" : "asc";
+    }} else {{
+      state.planSortCol = col;
+      state.planSortDir = "asc";
+    }}
     renderMain();
     return;
   }}
-  const planSortBtn = e.target.closest("button[data-plan-sort]");
-  if (planSortBtn) {{
-    state.planSort = planSortBtn.dataset.planSort;
+  if (e.target.closest("[data-toggle-daily-sort]")) {{
+    state.dailySortDir = state.dailySortDir === "desc" ? "asc" : "desc";
     renderMain();
     return;
   }}
-  if (e.target.closest("[data-toggle-plan-date]")) {{
-    state.planSort = state.planSort === "date_asc" ? "date_desc" : "date_asc";
-    renderMain();
-    return;
-  }}
-  const dailySortBtn = e.target.closest("button[data-daily-sort]");
-  if (dailySortBtn) {{
-    state.dailySort = dailySortBtn.dataset.dailySort;
+  if (e.target.closest("[data-toggle-weekly-sort]")) {{
+    state.weeklySortDir = state.weeklySortDir === "desc" ? "asc" : "desc";
     renderMain();
     return;
   }}
@@ -2506,7 +3198,7 @@ document.addEventListener("click", e => {{
   if (drStepBtn && HAS_DAILY) {{
     const list = getOrderedDailyReports();
     const idx = list.findIndex(r => r.date === state.dailyDate);
-    const isDesc = state.dailySort !== "date_asc";
+    const isDesc = state.dailySortDir !== "asc";
     const step = drStepBtn.dataset.drStep === "prev" ? (isDesc ? 1 : -1) : (isDesc ? -1 : 1);
     const nextIdx = idx + step;
     if (idx >= 0 && nextIdx >= 0 && nextIdx < list.length) {{
@@ -2515,20 +3207,27 @@ document.addEventListener("click", e => {{
     }}
     return;
   }}
-  const emailBtn = e.target.closest("button.email-btn[data-copy-email]");
-  if (emailBtn) {{
-    navigator.clipboard?.writeText(emailBtn.dataset.copyEmail);
-    const old = emailBtn.textContent;
-    emailBtn.textContent = "已复制邮箱";
-    setTimeout(() => emailBtn.textContent = old, 1200);
+  const wrStepBtn = e.target.closest("button[data-wr-step]");
+  if (wrStepBtn && HAS_WEEKLY) {{
+    const list = getOrderedWeeklyReports();
+    const idx = list.findIndex(r => r.week === state.weeklyWeek);
+    const isDesc = state.weeklySortDir !== "asc";
+    const step = wrStepBtn.dataset.wrStep === "prev" ? (isDesc ? 1 : -1) : (isDesc ? -1 : 1);
+    const nextIdx = idx + step;
+    if (idx >= 0 && nextIdx >= 0 && nextIdx < list.length) {{
+      state.weeklyWeek = list[nextIdx].week;
+      renderMain();
+    }}
     return;
   }}
-  const copyBtn = e.target.closest("button.copy-btn[data-path]");
+  const emailBtn = e.target.closest("button.email-btn[data-copy-email]");
+  if (emailBtn) {{
+    copyToClipboard(emailBtn.dataset.copyEmail, "已复制邮箱");
+    return;
+  }}
+  const copyBtn = e.target.closest("button.copy-btn[data-path], button.pmo-btn[data-path]");
   if (copyBtn) {{
-    navigator.clipboard?.writeText(copyBtn.dataset.path);
-    const old = copyBtn.textContent;
-    copyBtn.textContent = "已复制";
-    setTimeout(() => copyBtn.textContent = old, 1200);
+    copyToClipboard(copyBtn.dataset.path, "已复制文件路径");
   }}
 }});
 
@@ -2565,6 +3264,9 @@ document.addEventListener("change", e => {{
   if (e.target && e.target.id === "dailyDateSelect") {{
     state.dailyDate = e.target.value;
     renderMain();
+  }} else if (e.target && e.target.id === "weeklySelect") {{
+    state.weeklyWeek = e.target.value;
+    renderMain();
   }}
 }});
 
@@ -2575,6 +3277,8 @@ document.addEventListener("keydown", e => {{
     searchInput.select();
   }} else if (e.key === "Escape") {{
     closeBriefModal();
+    closePreviewModal();
+    closeTrashModal();
     projPop.classList.remove("open");
     if (document.activeElement === searchInput) {{
       searchInput.value = "";
@@ -2671,6 +3375,8 @@ def build_portal(
     people = load_people(people_path)
     major_plan = load_major_plan(plan_path, today=current.date())
     daily_reports = _scan_daily_reports(root_path, items)
+    weekly_reports = _scan_weekly_reports(root_path, items)
+    previews = _collect_previews(items)
 
     html_doc = render_portal_html(
         title=portal_title,
@@ -2683,6 +3389,8 @@ def build_portal(
         people=people,
         major_plan=major_plan,
         daily_reports=daily_reports,
+        weekly_reports=weekly_reports,
+        previews=previews,
         now=current,
     )
     out_path = root_path / filename
@@ -2699,4 +3407,5 @@ def build_portal(
         "people_count": people["total"],
         "plan_count": len(major_plan["milestones"]),
         "daily_report_count": len(daily_reports),
+        "weekly_report_count": len(weekly_reports),
     }

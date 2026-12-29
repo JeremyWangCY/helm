@@ -2,9 +2,10 @@
 
 Separates data from view: AI fills a clean JSON payload, and this module
 renders a consistent offline single-file HTML report using Helm's
-C2 Warm Sail & Morning Sun light/dark design system, with automatic
-clickable relative links to workspace files, TeamsSub deep-links,
-and a back-link to the workspace portal.
+Clean Sheet (Linear-inspired) layout with C2 Warm Sail & Morning Sun
+light/dark tokens, 3px accent-bar action titles with monochrome linear SVG
+icons, one-click plain-text copy, clickable workspace links, TeamsSub
+deep-links, and a back-link to the workspace portal.
 """
 
 from __future__ import annotations
@@ -26,6 +27,15 @@ INLINE_PATH_RE = re.compile(
     r"(?P<ref>(?:[\w\u4e00-\u9fff.\-+\[\]()（）]+[/\\])*[\w\u4e00-\u9fff.\-+\[\]()（）]+\.(?:docx|xlsx|pptx|pdf|html|md|csv|txt))",
     re.IGNORECASE,
 )
+
+SVG_ICONS = {
+    "radio": '<svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>',
+    "check": '<svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
+    "calendar": '<svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></svg>',
+    "layers": '<svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
+    "spark": '<svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M3 12h18"/><path d="m6 6 12 12"/><path d="m18 6-12 12"/></svg>',
+    "file": '<svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>',
+}
 
 
 def _esc(val: Any) -> str:
@@ -126,7 +136,6 @@ class _WorkspaceLinker:
             start, end = match.span("ref")
             token = match.group("ref")
             norm = token.replace("\\", "/").lstrip("./")
-            # Linkify if it matches a workspace file or looks like an explicit relative path
             is_known = norm.lower() in self.by_rel or Path(norm).name.lower() in self.by_name
             has_sep = "/" in norm
             if not is_known and not has_sep:
@@ -163,6 +172,67 @@ def _render_file_row(info: dict[str, str]) -> str:
     )
 
 
+def format_daily_plain_text(payload: dict[str, Any]) -> str:
+    """Format a structured daily report payload as concise plain text for chat/email."""
+    date_str = _normalize_date(payload.get("date"))
+    lines = [f"【{date_str} 工作日报】"]
+    headline = str(payload.get("headline") or "").strip()
+    if headline:
+        lines.append(f"总览：{headline}")
+
+    tasks = [t for t in (payload.get("tomorrow_tasks") or []) if isinstance(t, dict)]
+    if tasks:
+        lines.append("")
+        lines.append("一、明日及后续待办")
+        for idx, t in enumerate(tasks, 1):
+            prio = str(t.get("priority", "P1")).strip().upper()
+            meta = " · ".join(x for x in (str(t.get("owner") or "").strip(), str(t.get("due") or "").strip()) if x)
+            lines.append(f"{idx:02d}. [{prio}] {str(t.get('title') or '').strip()}" + (f"（{meta}）" if meta else ""))
+
+    progress = [p for p in (payload.get("project_progress") or []) if isinstance(p, dict)]
+    if progress:
+        lines.append("")
+        lines.append("二、分模块项目进度")
+        for p in progress:
+            st = str(p.get("status") or "").strip()
+            lines.append(f"- [{st}] {str(p.get('module') or '').strip()}：{str(p.get('detail') or '').strip()}")
+
+    meetings = [m for m in (payload.get("tomorrow_meetings") or []) if isinstance(m, dict)]
+    if meetings:
+        lines.append("")
+        lines.append("三、明日会议预览")
+        for m in meetings:
+            call_as = str(m.get("call_as") or "").strip()
+            focus = str(m.get("focus") or "").strip()
+            lines.append(
+                f"- {str(m.get('time') or '').strip()} {str(m.get('title') or '').strip()}"
+                + (f"｜称呼：{call_as}" if call_as else "")
+                + (f"｜{focus}" if focus else "")
+            )
+
+    perf = payload.get("performance") if isinstance(payload.get("performance"), dict) else {}
+    highlights = [str(x).strip() for x in (perf.get("highlights") or []) if str(x).strip()]
+    mistakes = [m for m in (perf.get("mistakes") or []) if isinstance(m, dict)]
+    if highlights or mistakes:
+        lines.append("")
+        lines.append("四、今日表现与复盘")
+        for h in highlights:
+            lines.append(f"- {h}")
+        for m in mistakes:
+            lines.append(f"- 错词：{str(m.get('src') or '').strip()} → {str(m.get('ans') or '').strip()}")
+
+    return "\n".join(lines).strip()
+
+
+def _sec_head(icon_key: str, title: str, count_text: str) -> str:
+    return (
+        '<div class="sec-head">'
+        f'<h2 class="sec-title"><span class="sec-bar"></span>{SVG_ICONS[icon_key]}<span>{_esc(title)}</span></h2>'
+        f'<span class="mono muted">{_esc(count_text)}</span>'
+        "</div>"
+    )
+
+
 def render_daily_report_html(
     payload: dict[str, Any],
     *,
@@ -170,7 +240,7 @@ def render_daily_report_html(
     output_dir: str | Path | None = None,
     portal_filename: str = DEFAULT_PORTAL_FILENAME,
 ) -> str:
-    """Render a structured daily report JSON payload into a single-file offline HTML page."""
+    """Render a structured daily report JSON payload into a Clean Sheet offline HTML page."""
     if not isinstance(payload, dict):
         raise ValueError("Daily report payload must be a JSON object")
 
@@ -190,122 +260,49 @@ def render_daily_report_html(
         Path(output_dir) if output_dir else None,
     )
     portal_href = linker.portal_href(portal_filename)
+    plain_text_json = json.dumps(format_daily_plain_text(payload), ensure_ascii=False).replace("</", "<\\/")
 
     icon_svg = _load_icon_svg()
     favicon_b64 = base64.b64encode(icon_svg.encode("utf-8")).decode("ascii")
     inline_logo = icon_svg.replace(
         'width="512" height="512"',
-        'class="brand-logo" width="28" height="28" aria-hidden="true"',
+        'class="brand-logo" width="26" height="26" aria-hidden="true"',
     )
     if 'class="brand-logo"' not in inline_logo:
         inline_logo = inline_logo.replace(
             "<svg ",
-            '<svg class="brand-logo" width="28" height="28" aria-hidden="true" ',
+            '<svg class="brand-logo" width="26" height="26" aria-hidden="true" ',
             1,
         )
 
-    # 1. Performance & Mistakes
-    hl_html = (
-        '<ul class="bullet-list">'
-        + "".join(f"<li>{linker.linkify_text(h)}</li>" for h in highlights)
-        + "</ul>"
-        if highlights
-        else ""
-    )
-    mk_cards = []
-    for m in mistakes:
-        direction = str(m.get("dir", "")).strip().lower()
-        dir_label = "中→英" if direction == "zh2en" else "英→中"
-        src = _esc(m.get("src"))
-        ans = _esc(m.get("ans"))
-        bad = _esc(m.get("bad"))
-        note = linker.linkify_text(m.get("note"))
-        mk_cards.append(
-            '<div class="mistake-item">'
-            f'<div class="mistake-top"><span class="pill pill-accent">{dir_label}</span>'
-            f'<span class="mistake-src">{src}</span></div>'
-            + (f'<div class="mistake-bad">误：{bad}</div>' if bad else "")
-            + (f'<div class="mistake-ans">正：{ans}</div>' if ans else "")
-            + (f'<div class="mistake-note">{note}</div>' if note else "")
-            + "</div>"
-        )
-    mk_html = '<div class="mistake-list">' + "".join(mk_cards) + "</div>" if mk_cards else ""
-    perf_section = (
-        '<section class="card">'
-        '<div class="sec-head"><h2 class="sec-title">今日表现与会议复盘</h2>'
-        f'<span class="sec-count">{len(highlights)} 亮点 · {len(mistakes)} 错题</span></div>'
-        + hl_html
-        + ('<div class="sec-sep"></div>' if hl_html and mk_html else "")
-        + mk_html
-        + "</section>"
-        if (hl_html or mk_html)
-        else ""
-    )
-
-    # 2. Tomorrow Tasks
+    # 1. Numbered Tomorrow Tasks (01 / 02 / 03)
     task_rows = []
-    for t in tasks:
+    for idx, t in enumerate(tasks, 1):
         prio = str(t.get("priority", "P1")).strip().upper()
         p_cls = "prio-p0" if prio == "P0" else ("prio-p1" if prio == "P1" else "prio-p2")
         meta_parts = [p for p in (_esc(t.get("owner")), _esc(t.get("due"))) if p]
         meta_html = f'<span class="mono muted">{" · ".join(meta_parts)}</span>' if meta_parts else ""
         ref_html = ""
         if t.get("file"):
-            info = linker.resolve(t["file"])
-            ref_html = f'<div class="sub-files">{_render_file_row(info)}</div>'
+            ref_html = f'<div class="sub-files">{_render_file_row(linker.resolve(t["file"]))}</div>'
         task_rows.append(
-            '<div class="row-wrap">'
-            '<div class="row-item">'
-            f'<div class="row-left"><span class="prio {p_cls}">{_esc(prio)}</span>'
-            f'<span class="row-title">{linker.linkify_text(t.get("title"))}</span></div>'
-            f"{meta_html}</div>{ref_html}</div>"
+            '<div class="sheet-row task-grid">'
+            f'<span class="mono num-idx">{idx:02d}</span>'
+            f'<span class="prio {p_cls}">{_esc(prio)}</span>'
+            f'<div class="cell-main"><div class="row-title">{linker.linkify_text(t.get("title"))}</div>{ref_html}</div>'
+            f'<div class="cell-right">{meta_html}</div>'
+            "</div>"
         )
     tasks_section = (
-        '<section class="card">'
-        '<div class="sec-head"><h2 class="sec-title">明日及后续待办</h2>'
-        f'<span class="sec-count">{len(tasks)}</span></div>'
-        '<div class="row-list">'
+        '<section class="sheet-sec">'
+        + _sec_head("check", "明日及后续待办", f"{len(tasks)} 项")
         + "".join(task_rows)
-        + "</div></section>"
+        + "</section>"
         if task_rows
         else ""
     )
 
-    # 3. Project Progress
-    prog_rows = []
-    for p in progress:
-        st = str(p.get("status", "")).strip()
-        st_l = st.lower()
-        st_cls = (
-            "st-risk"
-            if any(k in st_l for k in ("风险", "阻塞", "延期", "risk", "blocked"))
-            else ("st-ok" if any(k in st_l for k in ("闭环", "完成", "正常", "done", "ok")) else "st-info")
-        )
-        p_files = [linker.resolve(f) for f in (p.get("files") or []) if f]
-        files_html = (
-            '<div class="sub-files">' + "".join(_render_file_row(fi) for fi in p_files) + "</div>"
-            if p_files
-            else ""
-        )
-        prog_rows.append(
-            '<div class="prog-item">'
-            f'<div class="prog-top"><span class="prog-mod">{_esc(p.get("module"))}</span>'
-            + (f'<span class="st-badge {st_cls}">{_esc(st)}</span>' if st else "")
-            + "</div>"
-            f'<div class="prog-detail">{linker.linkify_text(p.get("detail"))}</div>{files_html}</div>'
-        )
-    prog_section = (
-        '<section class="card">'
-        '<div class="sec-head"><h2 class="sec-title">分模块项目进度</h2>'
-        f'<span class="sec-count">{len(progress)}</span></div>'
-        '<div class="prog-list">'
-        + "".join(prog_rows)
-        + "</div></section>"
-        if prog_rows
-        else ""
-    )
-
-    # 4. Tomorrow Meetings
+    # 2. Tomorrow Meetings
     meet_rows = []
     for m in meetings:
         call_as = _esc(m.get("call_as"))
@@ -317,68 +314,135 @@ def render_daily_report_html(
             else ""
         )
         meet_rows.append(
-            '<div class="meet-item">'
-            f'<div class="meet-top"><span class="mono meet-time">{_esc(m.get("time"))}</span>'
-            f'<span class="meet-title">{_esc(m.get("title"))}</span></div>'
-            + (f'<div class="meet-meta">参会称呼：{call_as}</div>' if call_as else "")
-            + (f'<div class="meet-focus">{focus}</div>' if focus else "")
+            '<div class="sheet-row meta-grid">'
+            f'<span class="mono time-tag">{_esc(m.get("time"))}</span>'
+            f'<div class="cell-main"><span class="strong">{_esc(m.get("title"))}</span>'
+            + (f' <span class="muted">（{call_as}）</span>' if call_as else "")
+            + (f' — <span class="sec-text">{focus}</span>' if focus else "")
             + files_html
             + "</div>"
+            "</div>"
         )
     meet_section = (
-        '<section class="card">'
-        '<div class="sec-head"><h2 class="sec-title">明日会议预览</h2>'
-        f'<span class="sec-count">{len(meetings)}</span></div>'
-        '<div class="meet-list">'
+        '<section class="sheet-sec">'
+        + _sec_head("calendar", "明日会议预览", f"{len(meetings)} 场")
         + "".join(meet_rows)
-        + "</div></section>"
+        + "</section>"
         if meet_rows
         else ""
     )
 
-    # 5. Channels (4-column strip)
-    ch_cards = []
+    # 3. Project Progress (supports optional risk/action two-column contrast)
+    prog_rows = []
+    for p in progress:
+        st = str(p.get("status", "")).strip()
+        st_l = st.lower()
+        is_risk = any(k in st_l for k in ("风险", "阻塞", "延期", "红灯", "risk", "blocked"))
+        st_cls = "st-risk" if is_risk else ("st-ok" if any(k in st_l for k in ("闭环", "完成", "正常", "done", "ok")) else "st-info")
+        p_files = [linker.resolve(f) for f in (p.get("files") or []) if f]
+        files_html = (
+            '<div class="sub-files">' + "".join(_render_file_row(fi) for fi in p_files) + "</div>"
+            if p_files
+            else ""
+        )
+        action = str(p.get("action") or "").strip()
+        if action:
+            body_html = (
+                '<div class="dual-col">'
+                f'<div><span class="dual-lbl">事实与影响</span><div class="sec-text">{linker.linkify_text(p.get("detail"))}</div></div>'
+                f'<div><span class="dual-lbl dual-act">处置动作</span><div class="sec-text">{linker.linkify_text(action)}</div></div>'
+                "</div>"
+            )
+        else:
+            body_html = f'<span class="sec-text">{linker.linkify_text(p.get("detail"))}</span>'
+        prog_rows.append(
+            '<div class="sheet-row meta-grid">'
+            f'<span><span class="st-badge {st_cls}">{_esc(st or "推进中")}</span></span>'
+            f'<div class="cell-main"><span class="strong">{_esc(p.get("module"))}</span>'
+            + ("" if action else " — ")
+            + body_html
+            + files_html
+            + "</div>"
+            "</div>"
+        )
+    prog_section = (
+        '<section class="sheet-sec">'
+        + _sec_head("layers", "分模块项目进度", f"{len(progress)} 项")
+        + "".join(prog_rows)
+        + "</section>"
+        if prog_rows
+        else ""
+    )
+
+    # 4. Channels
+    ch_rows = []
     for c in channels:
         status = str(c.get("status", "ok")).strip().lower()
         ok = status == "ok"
         st_lbl = "已扫描" if ok else "已跳过"
         st_cls = "st-ok" if ok else "st-warn"
-        c_items = [str(x).strip() for x in (c.get("items") or []) if str(x).strip()]
+        c_items = [linker.linkify_text(x) for x in (c.get("items") or []) if str(x).strip()]
         c_note = linker.linkify_text(c.get("note"))
-        ch_cards.append(
-            '<div class="ch-card">'
-            f'<div class="ch-top"><span class="ch-name">{_esc(c.get("name"))}</span>'
-            f'<span class="st-badge {st_cls}">{st_lbl}</span></div>'
-            + (f'<div class="ch-note">{c_note}</div>' if c_note else "")
-            + (
-                '<ul class="bullet-list compact">'
-                + "".join(f"<li>{linker.linkify_text(x)}</li>" for x in c_items)
-                + "</ul>"
-                if c_items
-                else ""
-            )
-            + "</div>"
+        detail = "；".join(c_items) if c_items else c_note
+        ch_rows.append(
+            '<div class="sheet-row ch-grid">'
+            f'<span class="strong">{_esc(c.get("name"))}</span>'
+            f'<div class="cell-main sec-text">{detail}</div>'
+            f'<span class="st-badge {st_cls}">{st_lbl}</span>'
+            "</div>"
         )
     ch_section = (
-        '<section class="card">'
-        '<div class="sec-head"><h2 class="sec-title">四通道动态</h2>'
-        f'<span class="sec-count">{len(channels)}</span></div>'
-        '<div class="ch-grid">'
-        + "".join(ch_cards)
-        + "</div></section>"
-        if ch_cards
+        '<section class="sheet-sec">'
+        + _sec_head("radio", "四通道动态", f"{len(channels)} 通道")
+        + "".join(ch_rows)
+        + "</section>"
+        if ch_rows
         else ""
     )
 
-    # 6. Outputs (clickable relative links + TeamsSub + copy path)
+    # 5. Performance & Mistakes
+    hl_html = (
+        '<ul class="bullet-list">'
+        + "".join(f"<li>{linker.linkify_text(h)}</li>" for h in highlights)
+        + "</ul>"
+        if highlights
+        else ""
+    )
+    mk_rows = []
+    for m in mistakes:
+        direction = str(m.get("dir", "")).strip().lower()
+        dir_label = "中→英" if direction == "zh2en" else "英→中"
+        src = _esc(m.get("src"))
+        ans = _esc(m.get("ans"))
+        bad = _esc(m.get("bad"))
+        note = linker.linkify_text(m.get("note"))
+        mk_rows.append(
+            '<div class="sheet-row meta-grid">'
+            f'<span><span class="pill pill-accent">{dir_label}</span></span>'
+            f'<div class="cell-main"><span class="strong">{src}</span>'
+            + (f' <span class="bad-txt">[误: {bad}]</span>' if bad else "")
+            + (f' → <span class="ok-txt">{ans}</span>' if ans else "")
+            + (f'<div class="note-txt">{note}</div>' if note else "")
+            + "</div>"
+            "</div>"
+        )
+    perf_section = (
+        '<section class="sheet-sec">'
+        + _sec_head("spark", "今日表现与会议复盘", f"{len(highlights)} 亮点 · {len(mistakes)} 错词")
+        + hl_html
+        + "".join(mk_rows)
+        + "</section>"
+        if (hl_html or mk_rows)
+        else ""
+    )
+
+    # 6. Outputs
     out_rows = [_render_file_row(linker.resolve(o)) for o in outputs]
     out_section = (
-        '<section class="card">'
-        '<div class="sec-head"><h2 class="sec-title">今日产出与留档</h2>'
-        f'<span class="sec-count">{len(out_rows)}</span></div>'
-        '<div class="file-list">'
+        '<section class="sheet-sec">'
+        + _sec_head("file", "今日产出与留档", f"{len(out_rows)} 份")
         + "".join(out_rows)
-        + "</div></section>"
+        + "</section>"
         if out_rows
         else ""
     )
@@ -402,106 +466,107 @@ def render_daily_report_html(
     color-scheme: light;
     --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     --font-mono: "JetBrains Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
-    --bg-app: #F8F9FC;
-    --bg-surface: #FFFFFF;
-    --bg-subtle: #F2F5FA;
-    --border: #E3E8F2;
-    --border-strong: #CBD5E6;
-    --text-primary: #141B2D;
-    --text-secondary: #4A556E;
-    --text-muted: #76839B;
+    --bg-app: #F7F7F5;
+    --bg-sheet: #FFFFFF;
+    --bg-subtle: #F2F3F0;
+    --border: #E5E7EB;
+    --text-primary: #161B26;
+    --text-secondary: #475467;
+    --text-muted: #717D91;
     --accent: #3D6CE0;
     --accent-soft: #EEF3FE;
-    --accent-text: #2F58C4;
-    --ok-bg: #ECFDF5; --ok-fg: #15803D; --ok-bd: #BBF7D0;
-    --warn-bg: #FFF7ED; --warn-fg: #C25E24; --warn-bd: #FDE0C2;
-    --err-bg: #FEF2F2; --err-fg: #DC2626; --err-bd: #FECACA;
-    --shadow-card: 0 1px 2px rgba(20, 27, 45, 0.04), 0 0 0 1px rgba(20, 27, 45, 0.01);
+    --accent-text: #2B54BF;
+    --ok-bg: #ECFDF3; --ok-fg: #15803D; --ok-bd: #C6F0D5;
+    --warn-bg: #FFF7ED; --warn-fg: #C25E24; --warn-bd: #FBD9B8;
+    --err-bg: #FEF2F2; --err-fg: #C82829; --err-bd: #FACACA;
+    --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04);
+    --shadow-float: 0 10px 28px rgba(16, 24, 40, 0.14);
   }}
   [data-theme="dark"] {{
     color-scheme: dark;
-    --bg-app: #0E121A;
-    --bg-surface: #19202E;
-    --bg-subtle: #222B3D;
-    --border: #263145;
-    --border-strong: #374663;
-    --text-primary: #F4F7FC;
-    --text-secondary: #A3B1C9;
-    --text-muted: #7484A0;
+    --bg-app: #101319;
+    --bg-sheet: #161B24;
+    --bg-subtle: #202633;
+    --border: #283040;
+    --text-primary: #F2F4F8;
+    --text-secondary: #A6B2C6;
+    --text-muted: #76849C;
     --accent: #5B8DEF;
     --accent-soft: rgba(91, 141, 239, 0.16);
-    --accent-text: #93B8FA;
-    --ok-bg: rgba(34, 197, 94, 0.14); --ok-fg: #4ADE80; --ok-bd: rgba(74, 222, 128, 0.25);
-    --warn-bg: rgba(245, 147, 91, 0.16); --warn-fg: #FDBA8C; --warn-bd: rgba(245, 147, 91, 0.30);
+    --accent-text: #94B8FA;
+    --ok-bg: rgba(34, 197, 94, 0.14); --ok-fg: #4ADE80; --ok-bd: rgba(74, 222, 128, 0.28);
+    --warn-bg: rgba(245, 147, 91, 0.15); --warn-fg: #FDBA8C; --warn-bd: rgba(245, 147, 91, 0.30);
     --err-bg: rgba(239, 68, 68, 0.14); --err-fg: #F87171; --err-bd: rgba(248, 113, 113, 0.28);
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.32);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.30);
+    --shadow-float: 0 12px 30px rgba(0, 0, 0, 0.48);
   }}
   * {{ box-sizing: border-box; }}
   html, body {{
     margin: 0; padding: 0;
     background: var(--bg-app); color: var(--text-primary);
-    font-family: var(--font-sans); font-size: 13px; line-height: 1.5;
-    font-variant-numeric: tabular-nums;
-    -webkit-font-smoothing: antialiased;
+    font-family: var(--font-sans); font-size: 13px; line-height: 1.55;
+    font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased;
   }}
-  .mono, code {{ font-family: var(--font-mono); font-size: 12px; }}
+  .mono {{ font-family: var(--font-mono); font-size: 11.5px; }}
   .muted {{ color: var(--text-muted); }}
-  .wrap {{ max-width: 1240px; margin: 0 auto; padding: 18px 22px 36px; display: flex; flex-direction: column; gap: 14px; }}
-  .topbar {{
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-    padding: 12px 16px; border-radius: 12px; background: var(--bg-surface);
-    border: 1px solid var(--border); box-shadow: var(--shadow-card);
+  .strong {{ font-weight: 600; color: var(--text-primary); }}
+  .sec-text {{ color: var(--text-secondary); }}
+  .wrap {{ max-width: 960px; margin: 0 auto; padding: 20px 20px 44px; }}
+  .sheet {{
+    background: var(--bg-sheet); border: 1px solid var(--border);
+    border-radius: 12px; padding: 24px 30px; box-shadow: var(--shadow-card);
   }}
-  .brand {{ display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1; }}
-  .brand-logo {{ width: 28px; height: 28px; flex: 0 0 28px; display: block; border-radius: 7px; }}
-  h1 {{ margin: 0; font-size: 16px; font-weight: 700; line-height: 1.25; }}
-  .headline {{ font-size: 12.5px; color: var(--text-secondary); margin-top: 2px; }}
-  .top-actions {{ display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }}
+  .sheet-head {{
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    padding-bottom: 16px; border-bottom: 1px solid var(--border);
+  }}
+  .brand {{ display: flex; align-items: flex-start; gap: 11px; min-width: 0; flex: 1; }}
+  .brand-logo {{ width: 26px; height: 26px; flex: 0 0 26px; display: block; margin-top: 2px; }}
+  .kicker {{ display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }}
+  h1 {{ margin: 0; font-size: 20px; font-weight: 700; line-height: 1.25; }}
+  .headline {{ margin: 6px 0 0; font-size: 13px; color: var(--text-secondary); }}
+  .top-actions {{ display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; flex-wrap: wrap; }}
   .btn {{
     display: inline-flex; align-items: center; gap: 5px; text-decoration: none;
     height: 30px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--border);
-    background: var(--bg-surface); color: var(--text-secondary); font-size: 12px; font-weight: 500;
+    background: var(--bg-sheet); color: var(--text-secondary); font-size: 12px; font-weight: 500;
     cursor: pointer; font-family: inherit; white-space: nowrap;
   }}
   .btn:hover {{ border-color: var(--accent); color: var(--accent-text); }}
+  .btn-primary {{ background: var(--accent); border-color: var(--accent); color: #FFFFFF; }}
+  .btn-primary:hover {{ opacity: 0.92; color: #FFFFFF; }}
 
-  .grid-2 {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }}
-  .card {{
-    min-width: 0; background: var(--bg-surface); border: 1px solid var(--border);
-    border-radius: 12px; box-shadow: var(--shadow-card); padding: 15px 16px;
+  .sheet-sec {{ padding: 17px 0; border-bottom: 1px solid var(--border); }}
+  .sheet-sec:last-child {{ border-bottom: 0; padding-bottom: 0; }}
+  .sec-head {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }}
+  .sec-title {{
+    margin: 0; font-size: 14px; font-weight: 700; color: var(--text-primary);
+    display: inline-flex; align-items: center; gap: 8px;
   }}
-  .sec-head {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 11px; }}
-  .sec-title {{ margin: 0; font-size: 14px; font-weight: 600; color: var(--text-primary); }}
-  .sec-count {{
-    padding: 1px 7px; border-radius: 6px; background: var(--bg-subtle);
-    color: var(--text-muted); font-family: var(--font-mono); font-size: 11px;
-  }}
-  .sec-sep {{ height: 1px; background: var(--border); margin: 12px 0; }}
-  .bullet-list {{ margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; color: var(--text-primary); }}
-  .bullet-list.compact {{ margin-top: 6px; font-size: 12px; gap: 3px; }}
+  .sec-bar {{ width: 3px; height: 14px; border-radius: 2px; background: var(--accent); flex-shrink: 0; }}
+  .sec-ico {{ width: 15px; height: 15px; color: var(--text-muted); flex-shrink: 0; }}
 
-  .mistake-list, .row-list, .prog-list, .meet-list, .file-list {{ display: flex; flex-direction: column; gap: 8px; }}
-  .mistake-item, .prog-item, .meet-item {{
-    padding: 9px 11px; border-radius: 9px; background: var(--bg-subtle); border: 1px solid var(--border);
-  }}
-  .mistake-top, .prog-top, .meet-top {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
-  .mistake-src, .prog-mod, .meet-title {{ font-weight: 600; font-size: 12.5px; color: var(--text-primary); }}
-  .mistake-bad {{ font-size: 12px; color: var(--err-fg); margin-top: 3px; }}
-  .mistake-ans {{ font-size: 12px; color: var(--ok-fg); font-weight: 500; margin-top: 2px; }}
-  .mistake-note, .prog-detail, .meet-meta, .meet-focus, .ch-note {{ font-size: 12px; color: var(--text-secondary); margin-top: 3px; }}
-  .meet-time {{
-    padding: 1px 6px; border-radius: 5px; background: var(--accent-soft); color: var(--accent-text); font-weight: 600;
-  }}
+  .sheet-row {{ padding: 8px 0; border-top: 1px solid var(--border); }}
+  .sheet-row:first-of-type {{ border-top: 0; padding-top: 2px; }}
+  .task-grid {{ display: grid; grid-template-columns: 24px 40px minmax(0, 1fr) auto; gap: 10px; align-items: baseline; }}
+  .meta-grid {{ display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 12px; align-items: baseline; }}
+  .ch-grid {{ display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: 12px; align-items: baseline; }}
+  .num-idx {{ color: var(--text-muted); font-weight: 600; }}
+  .cell-main {{ min-width: 0; }}
+  .cell-right {{ text-align: right; white-space: nowrap; }}
+  .row-title {{ color: var(--text-primary); font-weight: 500; }}
+  .time-tag {{ color: var(--accent-text); font-weight: 600; }}
 
-  .row-wrap {{ display: flex; flex-direction: column; gap: 4px; }}
-  .row-item {{
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 8px 10px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border);
+  .dual-col {{
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 6px;
+    padding: 8px 10px; border-radius: 8px; background: var(--bg-subtle);
   }}
-  .row-left {{ display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }}
-  .row-title {{ font-size: 12.5px; font-weight: 500; color: var(--text-primary); }}
+  .dual-lbl {{ display: block; font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 2px; }}
+  .dual-act {{ color: var(--accent-text); }}
+
   .prio, .pill, .st-badge {{
-    padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 600; flex-shrink: 0;
+    display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 5px;
+    font-size: 11px; font-weight: 600; white-space: nowrap;
   }}
   .prio {{ font-family: var(--font-mono); }}
   .prio-p0, .st-risk {{ background: var(--err-bg); color: var(--err-fg); border: 1px solid var(--err-bd); }}
@@ -509,19 +574,17 @@ def render_daily_report_html(
   .prio-p2, .st-info, .pill-accent {{ background: var(--accent-soft); color: var(--accent-text); }}
   .st-ok {{ background: var(--ok-bg); color: var(--ok-fg); border: 1px solid var(--ok-bd); }}
 
-  .ch-grid {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }}
-  .ch-card {{
-    min-width: 0; padding: 10px 12px; border-radius: 9px;
-    background: var(--bg-subtle); border: 1px solid var(--border);
-  }}
-  .ch-top {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; }}
-  .ch-name {{ font-weight: 600; font-size: 12.5px; color: var(--text-primary); }}
+  .bullet-list {{ margin: 0 0 10px; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }}
+  .bad-txt {{ color: var(--err-fg); font-size: 12px; }}
+  .ok-txt {{ color: var(--ok-fg); font-weight: 500; }}
+  .note-txt {{ color: var(--text-muted); font-size: 12px; margin-top: 2px; }}
 
-  .sub-files {{ margin-top: 6px; display: flex; flex-direction: column; gap: 5px; }}
+  .sub-files {{ margin-top: 6px; }}
   .file-row {{
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 7px 10px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border);
+    padding: 6px 0; border-top: 1px solid var(--border);
   }}
+  .file-row:first-of-type {{ border-top: 0; }}
   .file-left {{ display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }}
   .file-link {{
     color: var(--text-primary); text-decoration: none; font-weight: 500; font-size: 12.5px;
@@ -535,64 +598,75 @@ def render_daily_report_html(
   .inline-file:hover {{ text-decoration: underline; }}
   .ext {{
     display: inline-block; font-family: var(--font-mono); font-size: 10.5px; font-weight: 700;
-    padding: 1px 6px; border-radius: 5px; background: var(--bg-surface); color: var(--text-muted);
-    border: 1px solid var(--border); flex-shrink: 0;
+    padding: 1px 6px; border-radius: 5px; background: var(--bg-subtle); color: var(--text-muted); flex-shrink: 0;
   }}
-  .ext-HTML, .ext-DOCX {{ background: var(--accent-soft); color: var(--accent-text); border-color: transparent; }}
-  .ext-XLSX {{ background: var(--ok-bg); color: var(--ok-fg); border-color: transparent; }}
-  .ext-PDF {{ background: var(--err-bg); color: var(--err-fg); border-color: transparent; }}
-  .ext-PPTX {{ background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; }}
+  .ext-HTML, .ext-DOCX {{ background: var(--accent-soft); color: var(--accent-text); }}
+  .ext-XLSX {{ background: var(--ok-bg); color: var(--ok-fg); }}
+  .ext-PDF {{ background: var(--err-bg); color: var(--err-fg); }}
+  .ext-PPTX {{ background: var(--warn-bg); color: var(--warn-fg); }}
   .actions {{ display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }}
   .copy-btn {{
     display: inline-flex; align-items: center; text-decoration: none;
-    border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-secondary);
+    border: 1px solid var(--border); background: var(--bg-sheet); color: var(--text-secondary);
     border-radius: 6px; padding: 2px 8px; font-size: 11.5px; font-family: inherit; cursor: pointer;
   }}
   .copy-btn:hover {{ border-color: var(--accent); color: var(--accent-text); }}
-  .teamsub-btn {{
-    border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 600;
-  }}
+  .teamsub-btn {{ border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }}
   .teamsub-btn:hover {{ background: var(--accent); color: #FFFFFF; }}
 
-  @media (max-width: 1080px) {{
-    .ch-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+  .toast {{
+    position: fixed; right: 20px; bottom: 20px; z-index: 60;
+    background: var(--text-primary); color: var(--bg-sheet);
+    padding: 8px 14px; border-radius: 8px; font-size: 12px; font-weight: 500;
+    box-shadow: var(--shadow-float); opacity: 0; transform: translateY(6px);
+    pointer-events: none; transition: opacity 0.16s ease, transform 0.16s ease;
   }}
-  @media (max-width: 820px) {{
-    .grid-2, .ch-grid {{ grid-template-columns: 1fr; }}
+  .toast.show {{ opacity: 1; transform: translateY(0); }}
+
+  @media (max-width: 720px) {{
+    .sheet {{ padding: 18px 16px; }}
+    .task-grid, .meta-grid, .ch-grid, .dual-col {{ grid-template-columns: 1fr; gap: 4px; }}
+    .cell-right {{ text-align: left; }}
   }}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <header class="topbar">
-    <div class="brand">
-      {inline_logo}
-      <div>
-        <h1>{_esc(date_str)} 工作日报</h1>
-        {f'<div class="headline">{linker.linkify_text(headline)}</div>' if headline else ''}
+  <article class="sheet">
+    <header class="sheet-head">
+      <div class="brand">
+        {inline_logo}
+        <div>
+          <div class="kicker"><span class="pill pill-accent">工作日报</span><span class="mono muted">{_esc(date_str)}</span></div>
+          <h1>{_esc(date_str)} 工作日报</h1>
+          {f'<p class="headline">{linker.linkify_text(headline)}</p>' if headline else ''}
+        </div>
       </div>
-    </div>
-    <div class="top-actions">
-      <a class="btn" href="{_esc(portal_href)}">← 返回工作导航台</a>
-      <button class="btn" id="themeBtn" type="button">切换外观</button>
-    </div>
-  </header>
+      <div class="top-actions">
+        <button class="btn btn-primary" id="copyPlainBtn" type="button">复制纯文本</button>
+        <a class="btn" href="{_esc(portal_href)}">← 返回工作导航台</a>
+        <button class="btn" id="themeBtn" type="button">暗色</button>
+      </div>
+    </header>
 
-  {ch_section}
-
-  <div class="grid-2">
-    {perf_section}
     {tasks_section}
-  </div>
-
-  <div class="grid-2">
-    {prog_section}
     {meet_section}
-  </div>
-
-  {out_section}
+    {prog_section}
+    {ch_section}
+    {perf_section}
+    {out_section}
+  </article>
 </div>
+<div class="toast" id="toast"></div>
 <script>
+  const PLAIN_TEXT = {plain_text_json};
+  const toastEl = document.getElementById("toast");
+  function showToast(msg) {{
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => toastEl.classList.remove("show"), 1800);
+  }}
   const btn = document.getElementById("themeBtn");
   function syncBtn() {{
     const isDark = document.documentElement.getAttribute("data-theme") === "dark";
@@ -604,13 +678,15 @@ def render_daily_report_html(
     try {{ localStorage.setItem("helm_portal_theme", next); }} catch {{}}
     syncBtn();
   }});
-  document.addEventListener("click", e => {{
+  document.getElementById("copyPlainBtn").addEventListener("click", async () => {{
+    try {{ await navigator.clipboard.writeText(PLAIN_TEXT); }} catch {{}}
+    showToast(`已复制日报纯文本（${{PLAIN_TEXT.length}} 字）`);
+  }});
+  document.addEventListener("click", async e => {{
     const copyBtn = e.target.closest("button.copy-btn[data-path]");
     if (!copyBtn) return;
-    navigator.clipboard?.writeText(copyBtn.dataset.path);
-    const old = copyBtn.textContent;
-    copyBtn.textContent = "已复制";
-    setTimeout(() => copyBtn.textContent = old, 1200);
+    try {{ await navigator.clipboard.writeText(copyBtn.dataset.path); }} catch {{}}
+    showToast("已复制文件路径");
   }});
   syncBtn();
 </script>

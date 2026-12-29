@@ -92,7 +92,7 @@ class WorkflowTests(unittest.TestCase):
         with patch("builtins.input", side_effect=answers):
             self.cli("setup", "--offer-skills")
         self.assertEqual(existing.read_text(), "local")
-        self.assertEqual(len(list(target.glob("helm-*/SKILL.md"))), 5)
+        self.assertEqual(len(list(target.glob("helm-*/SKILL.md"))), 6)
 
     def test_cancel(self):
         with patch("builtins.input", side_effect=[str(self.root), "", "", "", "", "n"]):

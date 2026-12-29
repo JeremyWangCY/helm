@@ -15,6 +15,7 @@ import unittest
 from helm.config import list_projects, load_config, redact_config, save_config
 from helm.connectors.email_imap import email_send, email_status
 from helm.daily_report import build_daily_report
+from helm.weekly_report import build_weekly_report
 from helm.people import list_people, load_people, save_people
 from helm.plan import load_major_plan, save_major_plan, upsert_milestone
 from helm.portal import build_portal
@@ -245,6 +246,7 @@ class TestMcpServerStdio(unittest.TestCase):
                 "helm_people_list",
                 "helm_project_list",
                 "helm_build_daily_report",
+                "helm_build_weekly_report",
                 "helm_plan_list",
                 "helm_plan_upsert",
             }
@@ -265,7 +267,7 @@ class TestMcpServerStdio(unittest.TestCase):
 
             # 6: doctor
             doc_payload = json.loads(responses[5]["result"]["content"][0]["text"])
-            self.assertEqual(doc_payload["version"], "1.6.3")
+            self.assertEqual(doc_payload["version"], "1.7.0")
             self.assertTrue(doc_payload["workspace"]["exists"])
 
 
@@ -424,10 +426,10 @@ class TestPortal(unittest.TestCase):
             self.assertEqual(by_name["spec_2026-05-10.pdf"]["cat"], "学习材料")
             self.assertEqual(by_name["spec_2026-05-10.pdf"]["raw_cat"], "参考材料")
             self.assertIn("data-file-src", html_text)
-            self.assertIn("data-file-sort", html_text)
-            self.assertIn("data-recent-sort", html_text)
-            self.assertIn("data-plan-sort", html_text)
-            self.assertIn("data-daily-sort", html_text)
+            self.assertIn("data-file-col", html_text)
+            self.assertIn("data-toggle-recent-sort", html_text)
+            self.assertIn("data-plan-col", html_text)
+            self.assertIn("data-toggle-daily-sort", html_text)
             self.assertNotIn("~$temp.docx", html_text)
             self.assertNotIn(".hidden", html_text)
             self.assertNotIn('"name": "工作导航台.html"', html_text)
@@ -533,9 +535,9 @@ class TestSkills(unittest.TestCase):
             res1 = install_skills(home=fake_home, overwrite=False)
             self.assertTrue(res1["ok"])
             self.assertEqual(len(res1["targets"]), 3)
-            self.assertEqual(len(res1["skills"]), 5)
+            self.assertEqual(len(res1["skills"]), 6)
             for entry in res1["targets"]:
-                self.assertEqual(len(entry["installed"]), 5)
+                self.assertEqual(len(entry["installed"]), 6)
                 self.assertEqual(entry["skipped"], [])
 
             # Modify one installed skill and verify overwrite=False preserves it
@@ -543,12 +545,12 @@ class TestSkills(unittest.TestCase):
             marker.write_text("custom-local", encoding="utf-8")
             res2 = install_skills(home=fake_home, overwrite=False)
             self.assertEqual(marker.read_text(encoding="utf-8"), "custom-local")
-            self.assertEqual(len(res2["targets"][0]["skipped"]), 5)
+            self.assertEqual(len(res2["targets"][0]["skipped"]), 6)
 
             # With overwrite=True it updates cleanly
             res3 = install_skills(home=fake_home, overwrite=True)
             self.assertNotEqual(marker.read_text(encoding="utf-8"), "custom-local")
-            self.assertEqual(len(res3["targets"][0]["updated"]), 5)
+            self.assertEqual(len(res3["targets"][0]["updated"]), 6)
 
 
 class TestPeople(unittest.TestCase):
@@ -723,12 +725,46 @@ class TestMajorPlanAndDailyBoard(unittest.TestCase):
                 self.assertIn("dailyDateSelect", html_text)
                 self.assertIn("Day 2 progress summary", html_text)
                 self.assertIn("Production Try-Out", html_text)
-                # Empty 周报 dir stays in sidebar categories; 日报 is not duplicated below top 工作日报 tab
+                # Empty 周报 dir stays in sidebar categories when no weekly report exists; 日报 is not duplicated
                 cat_match = re.search(r'"categories":\s*(\[[^\]]*\])', html_text)
                 self.assertIsNotNone(cat_match)
                 cats = json.loads(cat_match.group(1))
                 self.assertIn("周报", cats)
                 self.assertNotIn("日报", cats)
+                self.assertNotIn("renderFileSortBar", html_text)
+                self.assertIn('data-plan-col="baseline"', html_text)
+                self.assertIn('data-file-col="name"', html_text)
+
+                # Build a weekly report + a minimal DOCX to test weekly board & in-app DOCX preview
+                import zipfile
+                docx_path = ws / "会议纪要" / "demo_minutes.docx"
+                with zipfile.ZipFile(docx_path, "w") as zf:
+                    zf.writestr(
+                        "word/document.xml",
+                        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                        "<w:body><w:p><w:r><w:t>Hello DOCX Preview Content</w:t></w:r></w:p></w:body></w:document>",
+                    )
+                weekly_tpl = json.loads((repo_root / "templates" / "weekly-report.example.json").read_text(encoding="utf-8"))
+                wres = build_weekly_report(weekly_tpl, workspace_root=ws, config_path=cfg_path)
+                self.assertTrue(wres["ok"])
+                w_html = Path(wres["html"]).read_text(encoding="utf-8")
+                self.assertIn("2026-W23 工作周报", w_html)
+                self.assertIn("cp-strip", w_html)
+                self.assertIn("事实与影响", w_html)
+                self.assertIn("处置动作", w_html)
+                self.assertIn("复制纯文本", w_html)
+                self.assertIn("../%E5%B7%A5%E4%BD%9C%E5%AF%BC%E8%88%AA%E5%8F%B0.html", w_html)
+
+                portal_res2 = build_portal(config_path=cfg_path, now=dt.datetime(2026, 6, 2, 10, 0))
+                self.assertEqual(portal_res2["weekly_report_count"], 1)
+                html_text2 = Path(portal_res2["output"]).read_text(encoding="utf-8")
+                self.assertIn("renderWeeklyReportView", html_text2)
+                self.assertIn("Hello DOCX Preview Content", html_text2)
+                cat_match2 = re.search(r'"categories":\s*(\[[^\]]*\])', html_text2)
+                cats2 = json.loads(cat_match2.group(1))
+                self.assertNotIn("周报", cats2)
+                # Transcripts must appear before Minutes
+                self.assertLess(cats2.index("会议转录"), cats2.index("会议纪要"))
             finally:
                 if old_env is None:
                     os.environ.pop("HELM_MAJOR_PLAN", None)

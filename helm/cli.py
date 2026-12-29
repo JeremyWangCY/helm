@@ -28,6 +28,7 @@ from helm.connectors.email_imap import email_list_inbox, email_status
 from helm.connectors.feishu import feishu_status
 from helm.connectors.wechat import wechat_status
 from helm.daily_report import build_daily_report
+from helm.weekly_report import build_weekly_report
 from helm.people import list_people
 from helm.plan import load_major_plan, upsert_milestone
 from helm.portal import build_portal
@@ -261,11 +262,14 @@ def build_parser() -> argparse.ArgumentParser:
     proj_sub = p_proj.add_subparsers(dest="projects_cmd")
     proj_sub.add_parser("list", help="List projects from ~/.helm/config.json")
 
-    p_rep = sub.add_parser("report", help="Render structured daily work report HTML")
+    p_rep = sub.add_parser("report", help="Render structured daily or weekly work report HTML")
     rep_sub = p_rep.add_subparsers(dest="report_cmd")
     p_rbuild = rep_sub.add_parser("build", help="Render daily report HTML from a JSON file")
     p_rbuild.add_argument("--input", dest="input_json", required=True, help="Path to structured daily report JSON")
     p_rbuild.add_argument("--output-dir", default="", help="Optional output directory override")
+    p_rweek = rep_sub.add_parser("weekly", help="Render weekly report HTML from a JSON file")
+    p_rweek.add_argument("--input", dest="input_json", required=True, help="Path to structured weekly report JSON")
+    p_rweek.add_argument("--output-dir", default="", help="Optional output directory override")
 
     p_plan = sub.add_parser("plan", help="Inspect or update Major Plan milestones (~/.helm/major_plan.json)")
     plan_sub = p_plan.add_subparsers(dest="plan_cmd")
@@ -437,6 +441,12 @@ def _run(argv: list[str] | None = None) -> int:
             raw = Path(args.input_json).expanduser().read_text(encoding="utf-8-sig")
             payload = json.loads(raw)
             res = build_daily_report(payload, output_dir=args.output_dir or None)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok") else 1
+        if args.report_cmd == "weekly":
+            raw = Path(args.input_json).expanduser().read_text(encoding="utf-8-sig")
+            payload = json.loads(raw)
+            res = build_weekly_report(payload, output_dir=args.output_dir or None)
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0 if res.get("ok") else 1
         parser.parse_args(["report", "--help"])

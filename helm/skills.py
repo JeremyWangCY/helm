@@ -118,6 +118,7 @@ Pure Python 3.10+ stdlib runtime. Shared config: `~/.helm/config.json` (`HELM_CO
 - `python -m helm.cli schedule upsert --json '<JSON>'` — Upsert a structured single-day event or recurring-day pre-meeting briefing override.
 - `python -m helm.cli projects list` — List configured projects from `~/.helm/config.json`.
 - `python -m helm.cli report build --input <report.json> [--output-dir <Dir>]` — Render standard offline HTML daily report from structured JSON.
+- `python -m helm.cli report weekly --input <weekly.json> [--output-dir <Dir>]` — Render standard offline HTML weekly report from structured JSON.
 - `python -m helm.cli plan list | upsert --json '<JSON>'` — Inspect or update Major Plan milestones in `~/.helm/major_plan.json`.
 - `python -m helm.cli people list [--camp <Camp>] [--query <Q>]` — List tiered people/contacts from `~/.helm/people.json`.
 - `python -m helm.cli remind check [--lead-minutes 15]` — Send deduplicated Windows toast reminders for upcoming meetings.
@@ -144,8 +145,9 @@ Pure Python 3.10+ stdlib runtime. Shared config: `~/.helm/config.json` (`HELM_CO
 13. `helm_schedule_upsert` — Upsert a single-day meeting event or recurring-day briefing override.
 14. `helm_project_list` — List configured projects from `~/.helm/config.json`.
 15. `helm_build_daily_report` — Render standard offline HTML daily report from structured JSON.
-16. `helm_plan_list` — Read Major Plan milestones and summary from `~/.helm/major_plan.json`.
-17. `helm_plan_upsert` — Upsert a Major Plan milestone by code in `~/.helm/major_plan.json`.
+16. `helm_build_weekly_report` — Render standard offline HTML weekly report from structured JSON.
+17. `helm_plan_list` — Read Major Plan milestones and summary from `~/.helm/major_plan.json`.
+18. `helm_plan_upsert` — Upsert a Major Plan milestone by code in `~/.helm/major_plan.json`.
 
 ## Bundled Skills (`skills/helm-*`)
 
@@ -154,6 +156,7 @@ Pure Python 3.10+ stdlib runtime. Shared config: `~/.helm/config.json` (`HELM_CO
 - `helm-inbox-triage` — Cross-channel action-item triage grouped by deadline.
 - `helm-workspace-log` — File organization & reverse-chronological changelog maintenance.
 - `helm-meeting-coach` — Transcript-backed English/communication coaching.
+- `helm-reports` — Structured daily and weekly report generation in Clean Sheet format.
 
 [helm:skill] end of guide v{__version__}
 """

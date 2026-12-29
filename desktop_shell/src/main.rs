@@ -27,6 +27,7 @@ enum UserEvent {
     ReloadPortal,
     QuitApp,
     OpenExternal(String),
+    TrashFile(String),
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -107,6 +108,8 @@ fn guess_mime(path: &Path) -> &'static str {
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
         Some("ico") => "image/x-icon",
+        Some("pdf") => "application/pdf",
+        Some("csv") => "text/csv; charset=utf-8",
         Some("md") | Some("txt") => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }
@@ -216,6 +219,81 @@ fn start_async_window_drag(window: &tao::window::Window) {
 #[cfg(not(windows))]
 fn start_async_window_drag(window: &tao::window::Window) {
     let _ = window.drag_window();
+}
+
+fn resolve_safe_workspace_child(rel: &str, portal_file: &Path) -> Option<PathBuf> {
+    let trimmed = rel.trim().replace('\\', "/");
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains(':') {
+        return None;
+    }
+    let root = portal_file.parent()?.canonicalize().ok()?;
+    let portal_canon = portal_file.canonicalize().ok();
+    let mut candidate = root.clone();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return None;
+        }
+        candidate.push(seg);
+    }
+    let target = candidate.canonicalize().ok()?;
+    if !target.is_file() || !target.starts_with(&root) {
+        return None;
+    }
+    if let Some(ref pf) = portal_canon {
+        if &target == pf {
+            return None;
+        }
+    }
+    Some(target)
+}
+
+#[cfg(windows)]
+fn move_to_recycle_bin(path: &Path) -> bool {
+    #[repr(C)]
+    struct ShFileOpStructW {
+        hwnd: isize,
+        w_func: u32,
+        p_from: *const u16,
+        p_to: *const u16,
+        f_flags: u16,
+        f_any_operations_aborted: i32,
+        h_name_mappings: isize,
+        lpsz_progress_title: *const u16,
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHFileOperationW(lp_file_op: *mut ShFileOpStructW) -> i32;
+    }
+    const FO_DELETE: u32 = 3;
+    const FOF_SILENT: u16 = 0x0004;
+    const FOF_NOCONFIRMATION: u16 = 0x0010;
+    const FOF_ALLOWUNDO: u16 = 0x0040;
+    const FOF_NOERRORUI: u16 = 0x0400;
+
+    // Strip extended-length prefix \\?\ because SHFileOperationW expects standard Win32 paths
+    let raw = path.to_string_lossy();
+    let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let mut wide: Vec<u16> = clean.encode_utf16().collect();
+    wide.push(0);
+    wide.push(0);
+
+    let mut op = ShFileOpStructW {
+        hwnd: 0,
+        w_func: FO_DELETE,
+        p_from: wide.as_ptr(),
+        p_to: std::ptr::null(),
+        f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
+        f_any_operations_aborted: 0,
+        h_name_mappings: 0,
+        lpsz_progress_title: std::ptr::null(),
+    };
+    let rc = unsafe { SHFileOperationW(&mut op as *mut ShFileOpStructW) };
+    rc == 0 && op.f_any_operations_aborted == 0 && !path.exists()
+}
+
+#[cfg(not(windows))]
+fn move_to_recycle_bin(_path: &Path) -> bool {
+    false
 }
 
 fn main() -> wry::Result<()> {
@@ -384,6 +462,8 @@ fn main() -> wry::Result<()> {
                 let _ = proxy_ipc.send_event(UserEvent::ReloadPortal);
             } else if let Some(ext) = body.strip_prefix("open:external:") {
                 let _ = proxy_ipc.send_event(UserEvent::OpenExternal(ext.trim().to_string()));
+            } else if let Some(rel) = body.strip_prefix("file:trash:") {
+                let _ = proxy_ipc.send_event(UserEvent::TrashFile(rel.trim().to_string()));
             }
         })
         .build(&main_window)?;
@@ -415,6 +495,19 @@ fn main() -> wry::Result<()> {
             }
             Event::UserEvent(UserEvent::OpenExternal(url)) => {
                 open_with_system(&url);
+            }
+            Event::UserEvent(UserEvent::TrashFile(rel)) => {
+                let ok = resolve_portal_html_path()
+                    .and_then(|pf| resolve_safe_workspace_child(&rel, &pf))
+                    .map(|target| move_to_recycle_bin(&target))
+                    .unwrap_or(false);
+                let rel_json = serde_json::to_string(&rel).unwrap_or_else(|_| "\"\"".to_string());
+                let js = format!(
+                    "window.__helmOnTrashResult && window.__helmOnTrashResult({}, {});",
+                    if ok { "true" } else { "false" },
+                    rel_json
+                );
+                let _ = main_webview.evaluate_script(&js);
             }
             Event::UserEvent(UserEvent::QuitApp) => {
                 *control_flow = ControlFlow::Exit;
