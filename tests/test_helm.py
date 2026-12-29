@@ -15,6 +15,7 @@ from helm.config import list_projects, load_config, redact_config, save_config
 from helm.connectors.email_imap import email_send, email_status
 from helm.daily_report import build_daily_report
 from helm.people import list_people, load_people, save_people
+from helm.plan import load_major_plan, save_major_plan, upsert_milestone
 from helm.portal import build_portal
 from helm.reminder import (
     DEFAULT_AUMID,
@@ -243,6 +244,8 @@ class TestMcpServerStdio(unittest.TestCase):
                 "helm_people_list",
                 "helm_project_list",
                 "helm_build_daily_report",
+                "helm_plan_list",
+                "helm_plan_upsert",
             }
             self.assertEqual(tool_names, expected)
 
@@ -261,7 +264,7 @@ class TestMcpServerStdio(unittest.TestCase):
 
             # 6: doctor
             doc_payload = json.loads(responses[5]["result"]["content"][0]["text"])
-            self.assertEqual(doc_payload["version"], "1.5.1")
+            self.assertEqual(doc_payload["version"], "1.6.0")
             self.assertTrue(doc_payload["workspace"]["exists"])
 
 
@@ -650,6 +653,63 @@ class TestDailyReport(unittest.TestCase):
             self.assertIn("Systems &amp; Schematic", html_text)
             self.assertIn("Confirm final fuse rating report", html_text)
             self.assertIn("已跳过", html_text)
+
+
+class TestMajorPlanAndDailyBoard(unittest.TestCase):
+    def test_major_plan_and_portal_daily_board(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        plan_tpl = json.loads((repo_root / "templates" / "major-plan.example.json").read_text(encoding="utf-8"))
+        report_tpl = json.loads((repo_root / "templates" / "daily-report.example.json").read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            cfg_path = Path(tmp) / "config.json"
+            plan_path = Path(tmp) / "major_plan.json"
+            init_project(ws, "Demo")
+            save_config({"workspace": {"root": str(ws)}}, config_path=cfg_path)
+
+            old_env = os.environ.get("HELM_MAJOR_PLAN")
+            try:
+                os.environ["HELM_MAJOR_PLAN"] = str(plan_path)
+                save_major_plan(plan_tpl)
+                upsert_milestone(
+                    {
+                        "code": "PR-ECR",
+                        "name": "Prototype Release ECR Freeze",
+                        "level": "P1",
+                        "phase": "Prototype",
+                        "baseline_date": "2026-06-15",
+                        "forecast_date": "2026-06-20",
+                        "status": "延期风险",
+                    }
+                )
+                loaded = load_major_plan(today=dt.date(2026, 6, 1))
+                self.assertEqual(loaded["summary"]["total"], 4)
+                self.assertEqual(loaded["summary"]["completed"], 1)
+                self.assertEqual(loaded["summary"]["delayed"], 1)
+                self.assertEqual(loaded["summary"]["next_p0"]["code"], "PTO")
+
+                # Build two daily reports under workspace
+                build_daily_report(report_tpl, workspace_root=ws, config_path=cfg_path)
+                day2 = dict(report_tpl)
+                day2["date"] = "2026-06-02"
+                day2["headline"] = "Day 2 progress summary"
+                build_daily_report(day2, workspace_root=ws, config_path=cfg_path)
+
+                portal_res = build_portal(config_path=cfg_path, now=dt.datetime(2026, 6, 2, 10, 0))
+                self.assertEqual(portal_res["plan_count"], 4)
+                self.assertEqual(portal_res["daily_report_count"], 2)
+                html_text = Path(portal_res["output"]).read_text(encoding="utf-8")
+                self.assertIn("renderPlanView", html_text)
+                self.assertIn("renderDailyReportView", html_text)
+                self.assertIn("dailyDateSelect", html_text)
+                self.assertIn("Day 2 progress summary", html_text)
+                self.assertIn("Production Try-Out", html_text)
+            finally:
+                if old_env is None:
+                    os.environ.pop("HELM_MAJOR_PLAN", None)
+                else:
+                    os.environ["HELM_MAJOR_PLAN"] = old_env
 
 
 if __name__ == "__main__":

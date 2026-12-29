@@ -6,7 +6,7 @@
 
 Keep transcripts, minutes and change logs in one local project folder. Switch agents and pick up the same files. Helm finds gaps, your agent drafts the missing minutes, and you decide what gets saved or sent.
 
-**v1.5.1** · Python 3.10+ · Standard library runtime · [MIT](LICENSE)
+**v1.6.0** · Python 3.10+ · Standard library runtime · [MIT](LICENSE)
 
 ## Find a missing pair of minutes
 
@@ -59,7 +59,7 @@ python -m helm.cli minutes missing
 | [Workspace log](skills/helm-workspace-log/SKILL.md) | A file plan and a newest-first change log |
 | [Meeting coach](skills/helm-meeting-coach/SKILL.md) | Feedback tied to transcript excerpts and a practice plan |
 
-## Offline portal, native desktop shell, calendar, people map & reminders (v1.5.1)
+## Offline portal, Major Plan, daily report switcher, desktop shell & reminders (v1.6.0)
 
 ```bash
 python -m helm.cli schedule add --date 2026-06-01 --time 15:00 --title "Weekly Sync"
@@ -73,6 +73,8 @@ python -m helm.cli skill install
 ```
 
 - `helm portal` generates a single-file offline HTML workspace index (`工作导航台.html`) with light/dark theme, pinned cards (`portal.pinned` in `~/.helm/config.json`), schedule bar, category tabs, instant search (`Ctrl+K`), and copy-path buttons.
+- **AI-Driven Major Plan (`helm/plan.py`)**: Read-only P0 gate countdown cards and milestone table backed by `~/.helm/major_plan.json` (see [Example major plan](templates/major-plan.example.json)), shared between the Home upcoming card and the dedicated `项目计划` sidebar tab.
+- **Built-In Daily Report Board**: Dedicated `工作日报` sidebar tab with a top-left date selector (`<select>` + previous/next day) auto-discovering `<workspace>/汇报材料/日报/YYYY-MM-DD_工作日报.json`, rendering structured daily reports inline with clickable output links and one-click standalone view.
 - **Lightweight Native Desktop Shell (`desktop_shell/`)**: ~1 MB zero-backend Rust WebView2 borderless shell with native drag/minimize/maximize/tray-close controls (`— □ ×`), system tray menu, and native OS handling for `teamsub://` and local `.docx`/`.xlsx`/`.pdf` links.
 - **Structured Daily Report Template**: AI fills a clean JSON payload (see [Example daily report](templates/daily-report.example.json)) and calls `helm report build` or `helm_build_daily_report` to render a standard offline light/dark HTML report (`<date>_工作日报.html` + `.json`) with zero hand-coded HTML.
 - **Calendar & Pre-Meeting Briefing**: Supports hybrid recurring rules + single-day overrides (`~/.helm/schedule.json`). Renders a Feishu-style weekly timeline and monthly grid in the portal with read-only pre-meeting briefing modals (how to address attendees, agenda/topics, Teams meeting ID/passcode, and auto-linked historical minutes + TeamsSub deep-links).
@@ -83,7 +85,7 @@ python -m helm.cli skill install
 
 ## Connect an agent
 
-Skills tell the agent how to work. The CLI and fifteen stdio MCP tools share the same local settings. Built-in email reads headers and can send plain text. Feishu and WeChat status checks do not supply message history.
+Skills tell the agent how to work. The CLI and seventeen stdio MCP tools share the same local settings. Built-in email reads headers and can send plain text. Feishu and WeChat status checks do not supply message history.
 
 **Review before sending.** Skills ask before writes and require fresh approval for every send. The SMTP tool defaults to preview. A caller can send with JSON `confirm: true`, so keep host approval controls enabled. Passwords entered in setup are stored in plain JSON. Prefer `HELM_EMAIL_PASSWORD` at runtime.
 

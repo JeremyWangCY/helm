@@ -21,6 +21,7 @@ from helm.connectors.email_imap import email_list_inbox, email_send, email_statu
 from helm.connectors.feishu import feishu_status
 from helm.daily_report import build_daily_report
 from helm.people import list_people
+from helm.plan import load_major_plan, upsert_milestone
 from helm.portal import build_portal
 from helm.schedule import add_event, expand_schedule, load_schedule, upcoming_events, upsert_event
 from helm.workspace import append_changelog, init_project, list_missing_minutes
@@ -266,6 +267,34 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "helm_plan_list",
+        "description": "Read the AI-maintained Major Plan milestones and summary from ~/.helm/major_plan.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "helm_plan_upsert",
+        "description": "Insert or update a Major Plan milestone by code in ~/.helm/major_plan.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "Milestone code (e.g. FC, PR-ECR, PTO, SOP)."},
+                "name": {"type": "string", "description": "Milestone display name."},
+                "level": {"type": "string", "enum": ["P0", "P1", "P2"], "default": "P1"},
+                "phase": {"type": "string", "default": ""},
+                "baseline_date": {"type": "string", "description": "Baseline date (YYYY-MM-DD).", "default": ""},
+                "forecast_date": {"type": "string", "description": "Forecast or actual date (YYYY-MM-DD).", "default": ""},
+                "status": {"type": "string", "description": "e.g. 未开始, 进行中, 已完成, 延期风险.", "default": "未开始"},
+                "notes": {"type": "string", "default": ""},
+            },
+            "required": ["code", "name"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -373,6 +402,12 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]
             args["payload"],
             output_dir=args.get("output_dir") or None,
         )
+
+    if name == "helm_plan_list":
+        return {"ok": True, **load_major_plan()}
+
+    if name == "helm_plan_upsert":
+        return upsert_milestone(args)
 
     raise KeyError(f"Unknown tool: {name}")
 

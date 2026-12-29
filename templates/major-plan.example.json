@@ -1,0 +1,47 @@
+{
+  "project_code": "DEMO-12M",
+  "title": "Project Major Plan",
+  "updated_at": "2026-06-01",
+  "milestones": [
+    {
+      "code": "FC",
+      "name": "Freeze Concept Gate",
+      "level": "P0",
+      "phase": "Concept",
+      "baseline_date": "2026-05-20",
+      "forecast_date": "2026-05-20",
+      "status": "已完成",
+      "notes": "Concept baseline signed off"
+    },
+    {
+      "code": "PR-ECR",
+      "name": "Prototype Release ECR Freeze",
+      "level": "P1",
+      "phase": "Prototype",
+      "baseline_date": "2026-06-15",
+      "forecast_date": "2026-06-15",
+      "status": "进行中",
+      "notes": "All prototype tooling quotes aligned"
+    },
+    {
+      "code": "PTO",
+      "name": "Production Try-Out",
+      "level": "P0",
+      "phase": "Validation",
+      "baseline_date": "2026-09-30",
+      "forecast_date": "2026-09-30",
+      "status": "未开始",
+      "notes": "Pilot assembly readiness"
+    },
+    {
+      "code": "SOP",
+      "name": "Start of Production",
+      "level": "P0",
+      "phase": "Launch",
+      "baseline_date": "2026-12-15",
+      "forecast_date": "2026-12-15",
+      "status": "未开始",
+      "notes": "Mass production launch"
+    }
+  ]
+}

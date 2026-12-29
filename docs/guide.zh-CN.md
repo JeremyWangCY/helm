@@ -59,6 +59,8 @@ claude mcp add helm -- python /absolute/path/to/helm/helm/mcp_server.py
 | `helm_schedule_upsert` | 写入或更新单次会议或某天周期例会的会前简报覆盖。 |
 | `helm_project_list` | 列出 `~/.helm/config.json` 中的项目清单。 |
 | `helm_build_daily_report` | 基于结构化 JSON 一键渲染标准离线 HTML 工作日报（数据与视图分离）。 |
+| `helm_plan_list` | 读取 `~/.helm/major_plan.json` 中的项目主计划里程碑与摘要。 |
+| `helm_plan_upsert` | 按代号向 `~/.helm/major_plan.json` 写入或更新项目里程碑。 |
 
 ## 诊断与隐私
 

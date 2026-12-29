@@ -29,6 +29,7 @@ from helm.connectors.feishu import feishu_status
 from helm.connectors.wechat import wechat_status
 from helm.daily_report import build_daily_report
 from helm.people import list_people
+from helm.plan import load_major_plan, upsert_milestone
 from helm.portal import build_portal
 from helm.reminder import check_and_notify, install_windows_task, send_test_notification
 from helm.schedule import add_event, expand_schedule, load_schedule, upcoming_events, upsert_event
@@ -266,6 +267,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_rbuild.add_argument("--input", dest="input_json", required=True, help="Path to structured daily report JSON")
     p_rbuild.add_argument("--output-dir", default="", help="Optional output directory override")
 
+    p_plan = sub.add_parser("plan", help="Inspect or update Major Plan milestones (~/.helm/major_plan.json)")
+    plan_sub = p_plan.add_subparsers(dest="plan_cmd")
+    plan_sub.add_parser("list", help="List project milestones and summary")
+    p_pupsert = plan_sub.add_parser("upsert", help="Upsert a milestone entry from JSON string")
+    p_pupsert.add_argument("--json", dest="payload_json", required=True, help="JSON object describing the milestone")
+
     p_people = sub.add_parser("people", help="Inspect hierarchical people directory (~/.helm/people.json)")
     people_sub = p_people.add_subparsers(dest="people_cmd")
     p_plist = people_sub.add_parser("list", help="List people by camp and tier")
@@ -433,6 +440,21 @@ def _run(argv: list[str] | None = None) -> int:
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0 if res.get("ok") else 1
         parser.parse_args(["report", "--help"])
+        return 0
+
+    if args.command == "plan":
+        if args.plan_cmd == "list":
+            res = load_major_plan()
+            print(json.dumps({"ok": True, **res}, ensure_ascii=False, indent=2))
+            return 0
+        if args.plan_cmd == "upsert":
+            data = json.loads(args.payload_json)
+            if not isinstance(data, dict):
+                raise ValueError("--json must be a JSON object")
+            res = upsert_milestone(data)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok") else 1
+        parser.parse_args(["plan", "--help"])
         return 0
 
     if args.command == "people":

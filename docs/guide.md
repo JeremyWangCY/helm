@@ -59,6 +59,8 @@ Local tests exercise the stdio handshake and tool calls. Host examples are unver
 | `helm_schedule_upsert` | Upsert a single-day meeting event or recurring-day briefing override. |
 | `helm_project_list` | List configured projects from `~/.helm/config.json`. |
 | `helm_build_daily_report` | Render a standard offline HTML daily work report from structured JSON. |
+| `helm_plan_list` | Read the AI-maintained Major Plan milestones and summary from `~/.helm/major_plan.json`. |
+| `helm_plan_upsert` | Insert or update a Major Plan milestone by code in `~/.helm/major_plan.json`. |
 
 ## Diagnostics and privacy
 
