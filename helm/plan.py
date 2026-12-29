@@ -50,6 +50,7 @@ def _normalize_milestone(raw: dict[str, Any], idx: int = 0) -> dict[str, Any]:
     forecast = str(raw.get("forecast_date", "")).strip() or baseline
     status = str(raw.get("status", "")).strip() or "未开始"
     return {
+        "program": str(raw.get("program", "")).strip(),
         "code": code,
         "name": name,
         "level": _normalize_level(raw.get("level")),
@@ -66,6 +67,7 @@ def _enrich_plan(data: dict[str, Any], today: dt.date) -> dict[str, Any]:
     if not isinstance(raw_items, list):
         raw_items = []
 
+    programs: list[str] = []
     milestones: list[dict[str, Any]] = []
     for idx, item in enumerate(raw_items):
         if not isinstance(item, dict):
@@ -74,6 +76,8 @@ def _enrich_plan(data: dict[str, Any], today: dt.date) -> dict[str, Any]:
             m = _normalize_milestone(item, idx)
         except ValueError:
             continue
+        if m["program"] and m["program"] not in programs:
+            programs.append(m["program"])
         b_date = _parse_optional_date(m["baseline_date"])
         f_date = _parse_optional_date(m["forecast_date"]) or b_date
         delay_days = (f_date - b_date).days if (b_date and f_date) else 0
@@ -82,7 +86,13 @@ def _enrich_plan(data: dict[str, Any], today: dt.date) -> dict[str, Any]:
         m["days_to_go"] = days_to_go
         milestones.append(m)
 
-    milestones.sort(key=lambda m: (m["forecast_date"] or m["baseline_date"] or "9999-99-99", m["level"], m["code"]))
+    milestones.sort(key=lambda m: (m["forecast_date"] or m["baseline_date"] or "9999-99-99", m["level"], m["program"], m["code"]))
+
+    default_program = str(data.get("default_program", "")).strip()
+    if default_program and default_program not in programs:
+        default_program = programs[0] if programs else ""
+    elif not default_program and programs:
+        default_program = programs[0]
 
     completed = sum(1 for m in milestones if m["status"] == "已完成")
     in_progress = sum(1 for m in milestones if m["status"] == "进行中")
@@ -92,13 +102,18 @@ def _enrich_plan(data: dict[str, Any], today: dt.date) -> dict[str, Any]:
         if m["status"] != "已完成" and (m["status"] == "延期风险" or (m["delay_days"] or 0) > 0)
     )
     open_items = [m for m in milestones if m["status"] != "已完成"]
-    next_p0 = next((m for m in open_items if m["level"] == "P0"), None)
-    upcoming = open_items[:6]
+    primary_open = [m for m in open_items if m["program"] == default_program] if default_program else open_items
+    next_p0 = next((m for m in primary_open if m["level"] == "P0"), None) or next(
+        (m for m in open_items if m["level"] == "P0"), None
+    )
+    upcoming = (primary_open or open_items)[:6]
 
     return {
         "project_code": str(data.get("project_code", "")).strip(),
         "title": str(data.get("title", "")).strip() or "项目主计划",
         "updated_at": str(data.get("updated_at", "")).strip(),
+        "default_program": default_program,
+        "programs": programs,
         "milestones": milestones,
         "summary": {
             "total": len(milestones),
@@ -145,14 +160,17 @@ def save_major_plan(data: dict[str, Any], plan_path: str | Path | None = None) -
     path.parent.mkdir(parents=True, exist_ok=True)
     raw_items = data.get("milestones", [])
     norm_items = [_normalize_milestone(m, i) for i, m in enumerate(raw_items) if isinstance(m, dict)]
-    norm_items.sort(key=lambda m: (m["forecast_date"] or m["baseline_date"] or "9999-99-99", m["level"], m["code"]))
+    norm_items.sort(key=lambda m: (m["forecast_date"] or m["baseline_date"] or "9999-99-99", m["level"], m["program"], m["code"]))
 
-    payload = {
+    payload: dict[str, Any] = {
         "project_code": str(data.get("project_code", "")).strip(),
         "title": str(data.get("title", "")).strip() or "项目主计划",
         "updated_at": str(data.get("updated_at", "")).strip() or dt.date.today().isoformat(),
-        "milestones": norm_items,
     }
+    if str(data.get("default_program", "")).strip():
+        payload["default_program"] = str(data["default_program"]).strip()
+    payload["milestones"] = norm_items
+
     stream = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8")
     temp = Path(stream.name)
     try:
@@ -169,10 +187,11 @@ def upsert_milestone(
     milestone_data: dict[str, Any],
     plan_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Insert or update a milestone entry by code in ~/.helm/major_plan.json."""
+    """Insert or update a milestone entry by (program, code) in ~/.helm/major_plan.json."""
     loaded = load_major_plan(plan_path)
     existing_items = [
         {
+            "program": m["program"],
             "code": m["code"],
             "name": m["name"],
             "level": m["level"],
@@ -187,7 +206,10 @@ def upsert_milestone(
     new_item = _normalize_milestone(milestone_data, len(existing_items))
     updated = False
     for idx, item in enumerate(existing_items):
-        if item["code"].lower() == new_item["code"].lower():
+        if (
+            item["code"].lower() == new_item["code"].lower()
+            and item["program"].lower() == new_item["program"].lower()
+        ):
             existing_items[idx] = new_item
             updated = True
             break
@@ -198,6 +220,7 @@ def upsert_milestone(
         {
             "project_code": loaded["project_code"],
             "title": loaded["title"],
+            "default_program": loaded["default_program"],
             "updated_at": dt.date.today().isoformat(),
             "milestones": existing_items,
         },

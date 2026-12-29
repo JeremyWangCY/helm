@@ -264,7 +264,7 @@ class TestMcpServerStdio(unittest.TestCase):
 
             # 6: doctor
             doc_payload = json.loads(responses[5]["result"]["content"][0]["text"])
-            self.assertEqual(doc_payload["version"], "1.6.1")
+            self.assertEqual(doc_payload["version"], "1.6.2")
             self.assertTrue(doc_payload["workspace"]["exists"])
 
 
@@ -679,6 +679,7 @@ class TestMajorPlanAndDailyBoard(unittest.TestCase):
                 save_major_plan(plan_tpl)
                 upsert_milestone(
                     {
+                        "program": "Model-A",
                         "code": "PR-ECR",
                         "name": "Prototype Release ECR Freeze",
                         "level": "P1",
@@ -689,10 +690,13 @@ class TestMajorPlanAndDailyBoard(unittest.TestCase):
                     }
                 )
                 loaded = load_major_plan(today=dt.date(2026, 6, 1))
-                self.assertEqual(loaded["summary"]["total"], 4)
-                self.assertEqual(loaded["summary"]["completed"], 1)
+                self.assertEqual(loaded["default_program"], "Model-A")
+                self.assertEqual(loaded["programs"], ["Model-A", "Model-B"])
+                self.assertEqual(loaded["summary"]["total"], 7)
+                self.assertEqual(loaded["summary"]["completed"], 3)
                 self.assertEqual(loaded["summary"]["delayed"], 1)
-                self.assertEqual(loaded["summary"]["next_p0"]["code"], "PTO")
+                self.assertEqual(loaded["summary"]["next_p0"]["code"], "EP")
+                self.assertEqual(loaded["summary"]["next_p0"]["program"], "Model-A")
 
                 # Build two daily reports under workspace
                 build_daily_report(report_tpl, workspace_root=ws, config_path=cfg_path)
@@ -702,10 +706,11 @@ class TestMajorPlanAndDailyBoard(unittest.TestCase):
                 build_daily_report(day2, workspace_root=ws, config_path=cfg_path)
 
                 portal_res = build_portal(config_path=cfg_path, now=dt.datetime(2026, 6, 2, 10, 0))
-                self.assertEqual(portal_res["plan_count"], 4)
+                self.assertEqual(portal_res["plan_count"], 7)
                 self.assertEqual(portal_res["daily_report_count"], 2)
                 html_text = Path(portal_res["output"]).read_text(encoding="utf-8")
                 self.assertIn("renderPlanView", html_text)
+                self.assertIn("data-plan-prog", html_text)
                 self.assertIn("renderDailyReportView", html_text)
                 self.assertIn("dailyDateSelect", html_text)
                 self.assertIn("Day 2 progress summary", html_text)

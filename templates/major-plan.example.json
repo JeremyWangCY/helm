@@ -1,9 +1,22 @@
 {
-  "project_code": "DEMO-12M",
+  "project_code": "DEMO-LINE",
   "title": "Project Major Plan",
+  "default_program": "Model-A",
   "updated_at": "2026-06-01",
   "milestones": [
     {
+      "program": "Model-A",
+      "code": "KO",
+      "name": "Project Kick-Off",
+      "level": "P0",
+      "phase": "Initiation",
+      "baseline_date": "2026-03-01",
+      "forecast_date": "2026-03-01",
+      "status": "已完成",
+      "notes": "Program approved"
+    },
+    {
+      "program": "Model-A",
       "code": "FC",
       "name": "Freeze Concept Gate",
       "level": "P0",
@@ -14,6 +27,18 @@
       "notes": "Concept baseline signed off"
     },
     {
+      "program": "Model-A",
+      "code": "EP",
+      "name": "Engineering Prototype",
+      "level": "P0",
+      "phase": "Prototype",
+      "baseline_date": "2026-06-25",
+      "forecast_date": "2026-06-25",
+      "status": "进行中",
+      "notes": "Engineering prototype build"
+    },
+    {
+      "program": "Model-A",
       "code": "PR-ECR",
       "name": "Prototype Release ECR Freeze",
       "level": "P1",
@@ -24,6 +49,7 @@
       "notes": "All prototype tooling quotes aligned"
     },
     {
+      "program": "Model-A",
       "code": "PTO",
       "name": "Production Try-Out",
       "level": "P0",
@@ -34,6 +60,7 @@
       "notes": "Pilot assembly readiness"
     },
     {
+      "program": "Model-A",
       "code": "SOP",
       "name": "Start of Production",
       "level": "P0",
@@ -42,6 +69,17 @@
       "forecast_date": "2026-12-15",
       "status": "未开始",
       "notes": "Mass production launch"
+    },
+    {
+      "program": "Model-B",
+      "code": "KO",
+      "name": "Model-B Kick-Off",
+      "level": "P0",
+      "phase": "Initiation",
+      "baseline_date": "2026-05-01",
+      "forecast_date": "2026-05-01",
+      "status": "已完成",
+      "notes": "Secondary program kick-off"
     }
   ]
 }

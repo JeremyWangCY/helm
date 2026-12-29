@@ -282,7 +282,8 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "code": {"type": "string", "description": "Milestone code (e.g. FC, PR-ECR, PTO, SOP)."},
+                "program": {"type": "string", "description": "Optional vehicle/product line (e.g. Model-A).", "default": ""},
+                "code": {"type": "string", "description": "Milestone code (e.g. KO, FC, EP, PTO, SOP)."},
                 "name": {"type": "string", "description": "Milestone display name."},
                 "level": {"type": "string", "enum": ["P0", "P1", "P2"], "default": "P1"},
                 "phase": {"type": "string", "default": ""},

@@ -952,7 +952,7 @@ def render_portal_html(
 
   /* Major Plan (Legacy C2 Style, Read-Only) */
   .right-stack {{ display: flex; flex-direction: column; gap: 16px; min-width: 0; }}
-  .p0-grid {{ display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }}
+  .p0-grid {{ display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }}
   .p0-card {{
     padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border);
     background: var(--bg-subtle); display: flex; flex-direction: column; gap: 4px; min-width: 0;
@@ -1124,6 +1124,7 @@ let state = {{
   calAnchor: PORTAL.today,
   planLevel: "",
   planQuery: "",
+  planProgram: (PORTAL.majorPlan && PORTAL.majorPlan.default_program) || ((PORTAL.majorPlan && PORTAL.majorPlan.programs && PORTAL.majorPlan.programs[0]) || ""),
   planSort: "date_asc",
   dailyDate: (PORTAL.dailyReports && PORTAL.dailyReports.length) ? PORTAL.dailyReports[0].date : "",
   dailySort: "date_desc",
@@ -1430,7 +1431,7 @@ function renderHome() {{
     const p0Banner = np0 ? `
       <div class="banner-info" data-jump="__plan__">
         <div class="truncate">
-          <div class="banner-kicker">下一 P0 门点 · ${{esc(np0.code)}}</div>
+          <div class="banner-kicker">下一 P0 门点 · ${{np0.program ? `${{esc(np0.program)}} · ` : ""}}${{esc(np0.code)}}</div>
           <div class="banner-title truncate">${{esc(np0.name)}}</div>
         </div>
         <div class="banner-right">
@@ -1915,15 +1916,22 @@ function closeBriefModal() {{
 }}
 
 function renderPlanView() {{
-  const mp = PORTAL.majorPlan || {{ milestones: [], summary: {{}} }};
+  const mp = PORTAL.majorPlan || {{ milestones: [], summary: {{}}, programs: [] }};
   const all = mp.milestones || [];
-  const summary = mp.summary || {{}};
-  const p0Gates = all.filter(m => m.level === "P0");
+  const programs = mp.programs || [];
+  const inProgram = state.planProgram ? all.filter(m => m.program === state.planProgram) : all;
+  const completedCnt = inProgram.filter(m => m.status === "已完成").length;
+  const delayedCnt = inProgram.filter(m => m.status !== "已完成" && (m.status === "延期风险" || (m.delay_days || 0) > 0)).length;
+
+  const p0Gates = inProgram
+    .filter(m => m.level === "P0")
+    .slice()
+    .sort((a, b) => (a.forecast_date || a.baseline_date || "").localeCompare(b.forecast_date || b.baseline_date || ""));
   const q = state.planQuery.trim().toLowerCase();
-  const rows = all.filter(m => {{
+  const rows = inProgram.filter(m => {{
     if (state.planLevel && m.level !== state.planLevel) return false;
     if (!q) return true;
-    return `${{m.code}} ${{m.name}} ${{m.phase}} ${{m.status}} ${{m.notes}}`.toLowerCase().includes(q);
+    return `${{m.program}} ${{m.code}} ${{m.name}} ${{m.phase}} ${{m.status}} ${{m.notes}}`.toLowerCase().includes(q);
   }});
   const lvlRank = l => (l === "P0" ? 0 : (l === "P1" ? 1 : 2));
   const effDate = m => m.forecast_date || m.baseline_date || "9999-99-99";
@@ -1935,7 +1943,13 @@ function renderPlanView() {{
     rows.sort((a, b) => effDate(a).localeCompare(effDate(b)) || lvlRank(a.level) - lvlRank(b.level));
   }}
 
-  const p0Html = p0Gates.length ? `<div class="p0-grid">${{p0Gates.slice(0, 6).map(g => {{
+  const progBar = programs.length ? `
+    <div class="seg-group">
+      ${{programs.map(p => `<button class="seg-btn ${{state.planProgram === p ? "active" : ""}}" type="button" data-plan-prog="${{esc(p)}}">${{esc(p)}}</button>`).join("")}}
+      <button class="seg-btn ${{state.planProgram === "" ? "active" : ""}}" type="button" data-plan-prog="">全部<span class="seg-cnt">${{all.length}}</span></button>
+    </div>` : "";
+
+  const p0Html = p0Gates.length ? `<div class="p0-grid">${{p0Gates.slice(0, 5).map(g => {{
     const isDone = g.status === "已完成";
     const isRisk = !isDone && ((g.delay_days || 0) > 0 || g.status === "延期风险");
     const isActive = !isDone && !isRisk && g.status === "进行中";
@@ -1944,7 +1958,7 @@ function renderPlanView() {{
     return `
       <div class="p0-card ${{cls}}">
         <div class="p0-top">
-          <span class="p0-code">${{esc(g.code)}}</span>
+          <span class="p0-code">${{state.planProgram ? esc(g.code) : esc(`${{g.program}} · ${{g.code}}`)}}</span>
           <span class="p0-cd">${{esc(cd)}}</span>
         </div>
         <div class="p0-name truncate" title="${{esc(g.name)}}">${{esc(g.name)}}</div>
@@ -1975,6 +1989,7 @@ function renderPlanView() {{
 
   const tbody = rows.length ? rows.map(m => `
     <tr>
+      <td>${{m.program ? `<span class="file-cat-pill">${{esc(m.program)}}</span>` : "-"}}</td>
       <td>${{lvlTag(m.level)}}</td>
       <td class="mono" style="font-weight:600">${{esc(m.code)}}</td>
       <td>
@@ -1987,21 +2002,21 @@ function renderPlanView() {{
       <td>${{delayTag(m.delay_days)}}</td>
       <td>${{stTag(m.status)}}</td>
     </tr>
-  `).join("") : `<tr><td colspan="8" class="empty">无匹配里程碑节点</td></tr>`;
+  `).join("") : `<tr><td colspan="9" class="empty">无匹配里程碑节点</td></tr>`;
 
   return `
     <section class="card" style="display:flex;flex-direction:column;gap:14px;">
-      <div class="sec-head" style="margin-bottom:0">
+      <div class="sec-head" style="margin-bottom:0;flex-wrap:wrap">
         <div class="sec-title-wrap">
           <h2 class="sec-title">${{esc(mp.title || "项目主计划")}}</h2>
           ${{mp.project_code ? `<span class="sec-count">${{esc(mp.project_code)}}</span>` : ""}}
-          <span class="mtime">共 ${{summary.total || all.length}} 节点 · 已完成 ${{summary.completed || 0}}${{summary.delayed ? ` · 延期 ${{summary.delayed}}` : ""}}</span>
+          <span class="mtime">共 ${{inProgram.length}} 节点 · 已完成 ${{completedCnt}}${{delayedCnt ? ` · 延期 ${{delayedCnt}}` : ""}}</span>
         </div>
-        ${{mp.updated_at ? `<span class="mtime">更新于 ${{esc(mp.updated_at)}}</span>` : ""}}
+        ${{progBar}}
       </div>
       ${{p0Html}}
       <div class="plan-toolbar">
-        <input class="people-search" id="planSearch" type="search" value="${{esc(state.planQuery)}}" placeholder="搜代号 / 节点名称 / 阶段 / 备注..." autocomplete="off" />
+        <input class="people-search" id="planSearch" type="search" value="${{esc(state.planQuery)}}" placeholder="搜车型 / 代号 / 节点名称 / 阶段 / 备注..." autocomplete="off" />
         <div class="dr-select-group">
           <div class="seg-group">${{segBtns}}</div>
           <div class="seg-group">${{sortBtns}}</div>
@@ -2012,14 +2027,15 @@ function renderPlanView() {{
       <table>
         <thead>
           <tr>
-            <th style="width:9%">等级</th>
+            <th style="width:9%">车型</th>
+            <th style="width:8%">等级</th>
             <th style="width:9%">代号</th>
-            <th style="width:36%">节点名称与说明</th>
-            <th style="width:10%">阶段</th>
-            <th style="width:11%">基线日期</th>
-            <th class="sortable" style="width:11%" data-toggle-plan-date="1">预测日期${{planArrow}}</th>
+            <th style="width:32%">节点名称与说明</th>
+            <th style="width:9%">阶段</th>
+            <th style="width:10%">基线日期</th>
+            <th class="sortable" style="width:10%" data-toggle-plan-date="1">预测日期${{planArrow}}</th>
             <th style="width:6%">偏差</th>
-            <th style="width:8%">状态</th>
+            <th style="width:7%">状态</th>
           </tr>
         </thead>
         <tbody>${{tbody}}</tbody>
@@ -2350,6 +2366,12 @@ document.addEventListener("click", e => {{
   const campBtn = e.target.closest("button[data-camp]");
   if (campBtn) {{
     state.peopleCamp = campBtn.dataset.camp;
+    renderMain();
+    return;
+  }}
+  const planProgBtn = e.target.closest("button[data-plan-prog]");
+  if (planProgBtn) {{
+    state.planProgram = planProgBtn.dataset.planProg;
     renderMain();
     return;
   }}
